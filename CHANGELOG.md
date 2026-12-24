@@ -1,19 +1,39 @@
 # FIGS version history
 
 Release dates are the dates each version's trained models were committed to git
-(US Central time), except v4.0, which is dated by when it became the default model in
-`Data/models`. Dates and details for v1.0 through v3 were reconstructed from
+(US Central time), except v4.0 and v4.1, which are dated by when they became the default
+model in `Data/models`. Dates and details for v1.0 through v3 were reconstructed from
 the git history on 2026-12-23.
 
-| Version | Released | Features | Hazard bags | Summary |
-|---|---|---:|---:|---|
-| [v4.1](#v41-unreleased) | *unreleased* | TBD | 3 | Pruned features, unused preprocessing skipped |
-| [v4.0](#v40-2026-12-24) | 2026-12-24 | 6,560 | 3 | Thunderstorm-only wind labels, data through 2026 |
-| [v3](#v3-2026-06-30) | 2026-06-30 | 6,560 | 6 | Peak Intensity Bins, terrain, solar |
-| [v2.1](#v21-2026-06-22) | 2026-06-22 | 6,066 | 6 | Retrain with twice the bags |
-| [v2](#v2-2026-06-21) | 2026-06-21 | 6,066 | 3 | Lapse rates and surface boundaries |
-| [v1.1](#v11-2026-06-18) | 2026-06-18 | 5,086 | 3 | Bagging weight fix, complete model set |
-| [v1.0](#v10-2026-06-18) | 2026-06-18 | 5,086 | 1 | First models |
+| Version | Released | Features | Hazard bags | Bug fixes | Changes | Summary |
+|---|---|---:|---:|---:|---:|---|
+| [v4.1](#v41-2026-12-24) | 2026-12-24 | 600 | 3 | 5 | 8 | Training fix, 600 features, much faster forecasts |
+| [v4.0](#v40-2026-12-24) | 2026-12-24 | 6,560 | 3 | 4 | 7 | Thunderstorm-only wind labels, data through 2026 |
+| [v3](#v3-2026-06-30) | 2026-06-30 | 6,560 | 6 | 2 | 3 | Peak Intensity Bins, terrain, solar |
+| [v2.1](#v21-2026-06-22) | 2026-06-22 | 6,066 | 6 | 0 | 1 | Retrain with twice the bags |
+| [v2](#v2-2026-06-21) | 2026-06-21 | 6,066 | 3 | 1 | 2 | Lapse rates and surface boundaries |
+| [v1.1](#v11-2026-06-18) | 2026-06-18 | 5,086 | 3 | 1 | 3 | Bagging weight fix, complete model set |
+| [v1.0](#v10-2026-06-18) | 2026-06-18 | 5,086 | 1 | - | - | First models |
+
+Counts cover the items listed under each version. A bug fix corrects something that worked
+wrongly; anything else, such as new data, features, tools or speedups, is a change. Notes,
+test results and known gaps are not counted.
+
+**Model settings by version.** Features / trees, for each type of model:
+
+| Version | Probability | Conditional intensity (CIG) | Peak Intensity Bins (PIB) |
+|---|---:|---:|---:|
+| v4.1 | 600 / 600 | 150 / 50, wind 10 | 150 / 50, wind 10 |
+| v4.0 | 6,560 / 600 | 6,560 / 600 | 6,560 / 600 |
+| v3 | 6,560 / 600 | 6,560 / 600 | 6,560 / 600 |
+| v2.1 | 6,066 / 600 | 6,066 / 600 | none |
+| v2 | 6,066 / 600 | 6,066 / 600 | none |
+| v1.1 | 5,086 / 600 | 5,086 / 600 | none |
+| v1.0 | 5,086 / 600 | 5,086 / 600 | none |
+
+Probability trees are per bag; CIG and PIB trees are per bin, and those models are not
+bagged. Each tree is at most 6 splits deep with up to 48 leaves in every version.
+These are read from the models themselves. The v4.1 settings were chosen from tests on Saturdays.
 
 FIGS-W, the wildfire sibling, is versioned separately: see [below](#figs-w).
 
@@ -24,18 +44,87 @@ not retrain anything get a patch version (v4.0.1).
 Sundays, using US grid cells and the current labels. "Clearly" means the 95% interval
 of the difference excludes zero.
 
-## v4.1 (unreleased)
+## v4.1 (2026-12-24)
 
-**Impact: moderate for skill, major for speed (expected).** Much faster forecasts from
-fewer features and faster smoothing, with v4.1 light the fastest. Two data changes should
-help skill: the added quiet hours for tornadoes in quiet setups, and US-only training
-near borders and coasts, where v4.0 may forecast too low. US-only calibration should
-also raise probabilities by several percent, which helps hazards that run low but hurts
-any that still run high. Elsewhere v4.1 should roughly match v4.0, and v4.1 light may give
-up some skill. Not scored yet.
+**Impact: major for speed, moderate for wind, hail and intensity skill, and probably moderate
+for tornado skill.** Trained, scored on the held-out Sundays and released on 2026-12-24.
 
-Planned; may change before release.
+Busy hours (the same 364 Sunday hours as v4.0's table), US cells. "Clear" means the 95%
+interval of v4.1 minus v4.0 excludes zero:
 
+| | AUPRC, v3 recal. | AUPRC, v4.0 | AUPRC, v4.1 | Brier skill, v4.0 | Brier skill, v4.1 | Forecast/observed, v4.0 | Forecast/observed, v4.1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tornado | 0.070 | 0.074 | 0.087 | 0.042 | 0.048 | 1.06 | 1.19 (1.00-1.49) |
+| Wind | 0.041 | 0.133 | **0.154** | 0.079 | **0.090** | 0.82 | 0.86 (0.76-0.99) |
+| Hail | 0.136 | 0.138 | **0.152** | 0.084 | **0.092** | 0.91 | 0.99 (0.93-1.07) |
+
+- **Wind and hail** clearly improve on v4.0 in both scores (bold). Significant wind (65+ kt)
+  does too: AUPRC 0.031 to 0.041.
+- **Tornado** scores higher, but on busy hours alone the gain is just within noise (AUPRC
+  difference -0.001 to +0.030). With the added quiet and weak-tornado hours included, it is
+  clear: AUPRC 0.064 to 0.075. Ranking of EF2+ tornadoes did not change.
+- **Intensity and Peak Intensity Bins:** ranked probability skill, where 0 is always guessing the
+  average mix. Hail and wind clearly improve; wind only reaches zero, so it has no useful skill.
+
+  | | CIG, v4.0 | CIG, v4.1 | PIB, v4.0 | PIB, v4.1 |
+  |---|---:|---:|---:|---:|
+  | Tornado | 0.052 | 0.076 | -0.004 | 0.045 |
+  | Wind | -0.094 | **-0.006** | -0.107 | **-0.005** |
+  | Hail | 0.024 | **0.061** | -0.001 | **0.059** |
+
+- **Quiet hours still run high.** On the added hours, forecast/observed is 1.60 for tornado, 1.60
+  for wind and 1.85 for hail (v4.0: 1.49, 1.61 and 1.98).
+- **CIG hatching covers more area than v3's, and it verifies.** Over the ten map cases, CIG1 or
+  higher covers 97% of the wind risk area (v3: 51%), 96% for tornado (v3: 76%) and 71% for hail
+  (v3: 32%). Share of reports inside each forecast level that were significant (EF2+, 65+ kt,
+  2+ in), on busy Sunday hours, against the share that level stands for:
+
+  | | <CIG1 | CIG1 | CIG2 | CIG3 |
+  |---|---:|---:|---:|---:|
+  | Tornado: expected | 7% | 20% | 30% | 41% |
+  | Tornado: v3 | 18% | 18% | 18% | too few |
+  | Tornado: v4.1 | 0% | 9% | 28% | 24% |
+  | Wind: expected | 6% | 13% | 23% | 34% |
+  | Wind: v3 | 12% | 14% | 19% | too few |
+  | Wind: v4.1 | 0% | 13% | too few | none |
+  | Hail: expected | 8% | 17% | 25% | 33% |
+  | Hail: v3 | 13% | 21% | 29% | 32% |
+  | Hail: v4.1 | 6% | 15% | 25% | 31% |
+
+  - Hail matches at every level. Wind is CIG1 nearly everywhere, which is right on average (13%)
+    but does not separate stronger setups from weaker ones.
+  - Tornado sorts weak from strong, which v3 did not, but CIG1 and CIG3 may be a level too high.
+    With about 205 rated tornadoes, CIG3's 24% could be anywhere from 3% to 56%.
+  - The CIG cut points stay as they are. Quiet hours were not checked.
+- **Speed:** a 12-hour forecast (2026-10-22 12Z, 8 workers, files already downloaded) takes
+  **43 seconds** from start to finish. v3 took at least 11.4 minutes for the same run with the old
+  code, including some downloads. Most of the gain comes from the faster tree code, which
+  speeds up older models too.
+- **v4.1 light was dropped (2026-12-24).** With the faster tree code it would save only about
+  15 seconds on a 12-hour forecast, would not shrink the HRRR download, and would lose some
+  skill for wind and hail.
+
+**5 bug fixes:** training step limit, missing features silently left blank, pruning-test
+scoring, US-only cells for training, calibration and scoring, and weak reports drawn as severe
+on the case maps.
+
+**8 changes:** skipping unused preprocessing, faster smoothing, faster gradients and CAPE,
+faster tree evaluation, the case map comparison, added quiet hours, pruned features, and
+fewer CIG and PIB trees.
+
+Everything below is done unless it says otherwise.
+
+- **Settings chosen (2026-12-24), and why.** Every choice was judged on Saturdays with one
+  training per setting; Sundays were not used.
+
+  | Model | Features | Trees | Basis |
+  |---|---:|---:|---|
+  | Probability, all hazards | 600 | 600 per bag | 600 features average the same as 1,000 (43.8) and slightly above all 6,560 (43.6). 600 trees beat 300 by about 0.4 for wind and hail and do not hurt tornado |
+  | CIG and PIB, tornado and hail | 150 | 50 per bin | 150 is best or close to it for tornado; 75 is slightly better for hail, mostly within noise. More trees overfit |
+  | CIG and PIB, wind | 150 | 10 per bin | Skill is near zero at best and falls with every tree added |
+
+  Both Corfidi storm motions are left out, and 100-mile smoothing is kept (see the group
+  tests below). The test tables are below.
 - Fill two gaps found in the v4.0 dataset (see "Known gaps" there): 370 of the
   missing weak-tornado hours, mostly quiet ones, and 100 hours with no severe
   reports. These are built and checked (2.7 million rows). Each is weighted to stand in for similar hours. They are added before
@@ -43,13 +132,13 @@ Planned; may change before release.
   tornadoes depend on.
 - **Use only US grid cells for training, calibration and scoring.** Storm reports cover
   only the US, but every version so far has counted Canada, Mexico and open water as
-  "no event", even when storms happened there. The dataset does not need rebuilding.
-  Scoring is done: the version comparison and every score in this file now use US cells
-  only, for all versions. Training and calibration change in v4.1. Maps still show
+  "no event", even when storms happened there.
+  The version comparison and every score in this file now use US cells
+  only, for all versions, and v4.1 is the first trained and calibrated on them alone. Maps still show
   forecasts outside the US.
-- Prune features, at a depth still to be chosen from tests. Labels are the
-  same as v4.0. A model with every feature is trained on the same new data, to
-  separate the effect of the data from the effect of pruning.
+- Prune features to the depths above. Labels are the
+  same as v4.0. No v4.1 model with every feature was trained; the full-feature run in
+  the pruning tests is the reference for choosing depths.
 - **Round 1 of the pruning tests (2026-12-24): not usable for choosing a depth.** One
   training run per depth, AUPRC on Saturdays, US cells, hours with 20 or more severe
   reports (tornado through 2025):
@@ -68,7 +157,40 @@ Planned; may change before release.
   Scores jump around instead of changing steadily with depth, and three runs with the
   same 50 features ranged from 0.068 to 0.079 for tornado. The cause is a training
   fault, described next, that hit some runs harder than others. The feature ranking came
-  from an affected model too, so ranking and depths will both be redone.
+  from an affected model too, so ranking and depths were both redone (round 2).
+- **Round 2 of the pruning tests (2026-12-24, with the training fix): skill holds down to
+  about 300 to 600 features.** Log-loss skill (x100, higher is better) after a two-number
+  calibration, on the same Saturday hours as round 1. One run per depth, 300 run twice:
+
+  | Features | Tornado | Wind | Hail | Mean |
+  |---|---:|---:|---:|---:|
+  | 6,560 (all) | 46.2 | 42.5 | 41.9 | 43.6 |
+  | 2,500 | 46.4 | 42.5 | 41.9 | 43.6 |
+  | 1,500 | 46.4 | 42.5 | 41.9 | 43.6 |
+  | 1,000 | 46.8 | 42.5 | 42.0 | 43.8 |
+  | 600 | 47.0 | 42.4 | 42.0 | 43.8 |
+  | 300 | 46.9 | 42.1 | 41.9 | 43.6 |
+  | 300, repeat | 46.9 | 42.0 | 41.8 | 43.6 |
+  | 150 | 46.7 | 41.6 | 41.4 | 43.2 |
+  | 75 | 45.8 | 39.8 | 40.6 | 42.1 |
+
+  - The repeat differs by at most 0.1, and all 27 trainings passed the fault check.
+  - Differences from the full model at 600 and above are within the 95% range. At 300, wind
+    is slightly worse (0.4 to 0.5); at 150, wind (1.0) and hail (0.5) are; at 75 both clearly are.
+  - **Chosen: 600 features for the v4.1 probability models.** 600 has
+    the same average as 1,000 (43.8, against 43.6 for the full model). 300 gives up 0.4 to 0.5
+    on wind. Going past 1,000 scores no better. With the faster tree code below, speed
+    differs by only about 0.3 minutes between 300 and 1,000. These sizes are for the hazard
+    models; intensity and Peak Intensity Bin models have their own test below.
+  - Treat the smaller sets as tied with the full model for tornadoes, not better. Their gain
+    repeats in a second run but comes almost entirely from four outbreaks (2021-12-11,
+    2023-04-01, 2025-03-15 and 2025-06-21), and is about zero without each model's three best
+    days. The EF2+ gain (1.3 to 1.9 at 300 to 1,000 features) also shrinks, to 0.1 to 0.8.
+    The full model was run only once. A likely but untested reason for any real gain: with
+    thousands of features and few tornadoes, trees pick up more chance patterns.
+  - These models train on one of three data samples each, so the final averaged models should
+    score higher, which may help larger sets a little more. Saturdays were used to choose, so
+    only Sundays will give a fair score.
 - **Fix a training fault that breaks some hazard models (done).** It is in the released
   v4.0, which stays as it is, and in round 1 above.
   - **What happens:** a model is 600 small trees, each correcting the last, and nothing
@@ -99,12 +221,10 @@ Planned; may change before release.
 - Judge pruning depths on steadier scores: log-loss skill and AUC, which use every grid
   cell, with AUPRC as a second check. Every model is also checked for the training fault
   before depths are compared.
-- Release two pruned sets, trained on the same data and compared with each other and
-  with the full-feature model:
-  - **v4.1**: pruned to whichever depth scores best.
-  - **v4.1 light**: pruned further for the fastest forecasts, dropping whole groups
-    where the skill cost is small (e.g. 100-mile smoothing, gradients relative to one
-    storm motion) so that their processing and HRRR fields can be skipped.
+- Release one pruned set, with the best balance of skill and speed among the top-scoring
+  depths, and compare it with v4.0. A second, smaller set (v4.1 light) was planned and then
+  dropped: 150 features need the same HRRR downloads as 600, and the faster tree code leaves
+  it only about 15 seconds faster (estimate).
 - Skip the preprocessing and HRRR fields the pruned models do not need, based on
   each model's own feature list (done). It skips unused
   smoothing and gradients, each CAPE and downdraft CAPE calculation, storm-relative
@@ -123,7 +243,7 @@ Planned; may change before release.
   |---|---|---|
   | All 6,560 | 22.9 s | 13.2 s |
   | 2,500 at random | 21.5 s | 11.8 s |
-  | 600, similar to v4.1 light | 14.7 s | 6.5 s |
+  | 600, chosen for speed | 14.7 s | 6.5 s |
 
   The 600-feature list also needs about 25% less HRRR download.
 - Faster spatial smoothing (done): running row sums replace the cell-by-cell circle
@@ -131,37 +251,159 @@ Planned; may change before release.
   six real forecasts: features agree to rounding error, and v3 hazard probabilities
   changed by at most 0.02 percentage points. The method applies to every version;
   the v4.0 dataset was built with the old one.
-- Test dropping whole feature groups by retraining without each one, judged on
-  Saturdays and separately for v4.1 and v4.1 light. Nothing here is decided yet. Smoothed
-  fields and their gradients are 6,120 of the 6,560 features.
+- **Much faster forecasts for every version (done).** LightGBM sent one grid cell at a time
+  through thousands of trees, reloading them from memory for each cell. `figs/model/trees.py`
+  now runs a block of cells through one tree at a time. A 12-hour forecast (2026-10-22 12Z, 8
+  workers, files already downloaded, stand-in models) dropped from 5.3 to **1.5 minutes** with
+  1,000 features and from 4.5 to **1.2 minutes** with 300. Every grid in both forecasts is
+  identical to before, and so are the raw scores of the v3 and v4.0 models tried, including
+  with blank inputs. It uses `numba`; without it, forecasts fall back to the old, slower way.
+  - An earlier idea, giving each worker its own share of the cores, did not help and was
+    dropped. Too many threads was not the problem.
+  - For comparison, file times show past 12-hour v3 forecasts took at least 10 to 12 minutes,
+    and up to 16, including downloads. v3 has not been timed with the new code.
+- **Test fewer trees (done).** Before the speedup above,
+  running the models took most of a forecast's computing time: per forecast hour on one core,
+  about 142 s with 300 features and 157 s with 1,000 (stand-in models), against about 9 s to
+  read files and calculate features. Cost depends mostly on how many trees are run, and the
+  intensity and Peak Intensity Bin models checked have 2,400 to 4,200 each (600 per bin).
+  Log-loss skill (x100) by tree count, 300 features, average of the three lead bands, one
+  training each, Saturdays. Hazard rows use hours with 20 or more severe reports. For
+  intensity and Peak Intensity Bins (PIB), trees are per bin and 0 means no better than always
+  guessing the average mix:
+
+  | Trees | 25 | 50 | 100 | 200 | 300 | 400 | 600 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | Tornado probability | - | - | 43.2 | 46.8 | 47.0 | 46.9 | 46.9 |
+  | Wind probability | - | - | 38.7 | 41.2 | 41.7 | 41.9 | 42.1 |
+  | Hail probability | - | - | 39.0 | 41.3 | 41.6 | 41.7 | 41.9 |
+  | Tornado intensity | 11.3 | 11.9 | 9.7 | 5.1 | 1.5 | -1.3 | -6.5 |
+  | Tornado PIB | 6.9 | 6.9 | 4.4 | -0.6 | -4.1 | -7.2 | -10.8 |
+  | Hail intensity | 4.0 | 4.8 | 4.3 | 3.2 | 2.1 | 1.0 | -1.8 |
+  | Hail PIB | 3.7 | 4.1 | 3.8 | 2.5 | 1.1 | -0.5 | -4.2 |
+  | Wind intensity | -0.8 | -2.2 | -4.5 | -7.8 | -11.5 | -15.5 | -22.3 |
+  | Wind PIB | -0.9 | -2.5 | -4.8 | -8.5 | -12.7 | -16.5 | -23.7 |
+
+  - **Intensity and PIB models have far too many trees.** They learn the training events by
+    heart. About 50 per bin is best for tornado and hail.
+  - **Wind intensity and wind PIB never beat guessing the average mix.** Fewer trees limits
+    the harm but does not make them useful; the cause is not known yet.
+  - The pattern is the same with 1,000 features. At 600 trees, tornado, wind and hail
+    probability score 46.8, 42.5 and 42.0, and at 300 trees 46.8, 42.1 and 41.6. Intensity
+    and PIB are again best at 25 to 50 per bin, and mostly score lower than with 300 features
+    (tornado intensity 10.5 against 11.9 at 50).
+  - Tornado probability levels off by 200 to 300 trees. Wind and hail gain 0.3 to 0.4 more
+    from 300 to 600. **Chosen: 600 for all three.** Tornado does not need them, but they
+    do no harm and take only a second or two.
+- **Test the feature count for the intensity and Peak Intensity Bin models (done).** Log-loss
+  skill (x100) at 50 trees per bin, average of the three lead bands, one training each,
+  Saturdays. 0 means no better than always guessing the average mix:
+
+  | Features | 75 | 150 | 300 | 600 | 1,000 |
+  |---|---:|---:|---:|---:|---:|
+  | Tornado intensity | 11.4 | 12.3 | 11.9 | 11.4 | 10.5 |
+  | Tornado PIB | 8.3 | 8.2 | 6.9 | 6.0 | 6.5 |
+  | Hail intensity | 5.4 | 4.7 | 4.7 | 4.1 | 4.2 |
+  | Hail PIB | 4.6 | 4.0 | 4.1 | 3.8 | 3.4 |
+  | Wind intensity | -2.3 | -2.7 | -2.3 | -2.3 | -2.0 |
+  | Wind PIB | -3.1 | -2.4 | -2.5 | -1.7 | -2.3 |
+
+  - Small sets do best. Tornado PIB is clearly worse at 600 and 1,000 features than at 150;
+    most other differences are within noise. 25 to 75 trees per bin score about the same for
+    hail, and 50 is best for tornado.
+  - **Chosen:** 150 features for both, with 50 trees per bin for tornado and hail and 10 for
+    wind, which gets worse with every tree added. All 150 are among the 600 the probability
+    models use, so they add no processing.
+  - **Wind intensity has almost no signal.** Its best score is 0.4, with 10 trees. In one check
+    (leads 1-6), the model could barely tell a 65+ kt gust from a weaker severe one: AUC 0.57,
+    where 0.5 is a coin flip, against 0.81 for EF2+ tornadoes and 0.72 for 2+ inch hail.
+    Moving its forecast toward the average mix does not help either. The cause may be the
+    reports, since many gusts are estimated or fall between instruments, but that is untested.
+- **Test dropping whole feature groups by retraining without each one (done).** Dropped
+  features are replaced by the next ones in the ranking, so the count stays the same. Mean
+  log-loss skill (x100) over the three hazards, Saturday hours with 20 or more severe reports
+  and all Saturday hours; one training each, all passed the fault check:
+
+  | Dropped | 600, busy | 600, all | 150, busy | 150, all |
+  |---|---:|---:|---:|---:|
+  | Nothing | 43.8 | 43.2 | 43.2 | 42.7 |
+  | 100-mile smoothing | 43.6 | 42.8 | 43.0 | 42.2 |
+  | Corfidi downshear | 43.6 | 43.0 | 43.3 | 42.8 |
+  | Corfidi downshear and mean wind | 43.7 | 43.0 | 43.4 | 42.8 |
+  | Both Corfidi vectors | 43.8 | 43.2 | 43.4 | 42.9 |
+
+  - **Both Corfidi vectors can go at either size** with no measurable loss.
+    **Decided: v4.1 drops them** and keeps the mean wind and Bunkers motions.
+  - **Decided: keep 100-mile smoothing.** Dropping it costs 0.2 on busy hours and 0.4 to
+    0.5 on all hours. Most single-hazard losses are within noise, but nearly all point the
+    same way.
+- Feature groups considered. Smoothed fields and their gradients are 6,120 of the 6,560
+  features.
   - **100-mile smoothing** and its gradients (2,040 features).
   - **Storm motions** (about 1,180 features each). Many of their gradients are nearly
     the same. Correlation of forward gradients, near reports: Corfidi downshear with
     upshear 0.93 and with the 0-6 km mean wind 0.92; upshear with the mean wind 0.75;
     Bunkers right with left 0.44. Three options: drop Corfidi downshear; drop it and
     the mean wind; or drop both Corfidi vectors and keep the mean wind.
-  - **25- and 50-mile smoothing**, and groups of fields that need their own HRRR
-    download, for v4.1 light if it needs to be faster.
-  - **All gradients** (5,310 features, 81% of the total): a last resort, for v4.1 light
-    only. This would be a very drastic step that could significantly hurt skill, and
-    it may not be needed if the smaller cuts above make v4.1 light fast enough.
-- Case map notebook: a four-panel SPC outlook / v3 / v4.1 / v4.1 light figure for the four
-  original cases and 6 more weekend events that v3 had already forecast (done; the v4.1 panels fill in once
-  the models are trained). Tornadoes newer than the SPC database now get their track and EF
-  rating from NWS damage surveys (DAT). On two 2025 outbreaks with final SPC ratings, 57 of
+  - **25- and 50-mile smoothing, and all gradients** (5,310 features): not tested. They were
+    considered only for v4.1 light. Dropping every gradient would be a drastic step that
+    could significantly hurt skill.
+- **Case map notebook.** Four original cases show SPC, v1.1, v3 and v4.1. Six more weekend
+  events that v3 had already forecast show practically perfect verification, SPC, v3 and v4.1.
+  Every case map is now framed on the storm
+  reports plus a margin, ignoring stray ones, and maps with no reports and no risk areas are
+  skipped. Observed tracks use Wikipedia's rating colors, with EF5 separate from EF4.
+  Tornadoes newer than the SPC database now get their track and EF rating from NWS damage surveys (DAT). On two 2025 outbreaks with final SPC ratings, 57 of
   58 matched tornadoes had the same rating.
-- Still to do before release, in order:
-  1. Redo the ranking and depth tests with the training fix (running), then the group tests.
-  2. Time a full forecast at each candidate depth, then choose the v4.1 and light depths.
-  3. Train both with the step limit, US-only cells and the added hours, and decide whether
-     the added quiet hours also go into calibration.
-  4. Check that skipping unused steps gives identical forecasts for both final models.
-  5. Score both on the held-out Sundays, including the added hours, next to every earlier
-     version, and rerun the version comparison and case maps.
+  - **Practically perfect** is the reports in the period, within 25 miles, smoothed with an
+    80 km Gaussian. Its CIG levels come from the smoothed report intensities, which is our own
+    method and not a standard product.
+  - Headers give each version's features, trees and dates in use.
+  - **Fixed:** the maps drew reports below severe limits (50 kt, 1 inch) as severe, including
+    in the notebook committed on 2026-12-24. Training labels and scores were never affected.
+- **Practically perfect radius: 80 km for both probability and CIG.** 120 km is usual for
+  day-long outlooks. For 6- and 12-hour periods in 2021-2025, maps built from half of the
+  reports (alternate hours) predicted the other half best at 40-60 km for tornado and hail
+  probability, 60-80 km for wind probability, and mostly 80-100 km for wind and hail intensity.
+  Tornado intensity prefers a wider radius but barely has skill at any.
+- **"Hours with 20 or more severe reports" is loose wording.** The hours were picked by counting
+  reports under older, broader rules, and the count never checked size. Of the 364 such Sunday
+  hours, 126 have 20 or more severe reports by today's definition and 110 have fewer than 5.
+  Labels in those hours are correct, and every version is scored on the same ones.
+- **Training finished 2026-12-24, in 35 minutes.** All 27 probability models are healthy: AUC
+  0.977 to 0.990 on Saturdays, with no sign of v4.0's fault.
+- **Calibration leaves out the added hours** (quiet and weak-tornado ones), as in v4.0. Overall
+  skill on Saturdays is about the same either way, but the totals differ. Forecast/observed:
+
+  | | Busy, left out | Busy, included | Added, left out | Added, included |
+  |---|---:|---:|---:|---:|
+  | Tornado | 0.83 | 0.80 | 1.09 | 1.02 |
+  | Wind | 0.96 | 0.79 | 1.40 | 1.21 |
+  | Hail | 1.00 | 0.90 | 1.30 | 1.10 |
+
+  Including them would make wind about 20% too low on busy hours. Leaving them out means wind
+  and hail run high on quiet ones.
+- **Skipping unused steps does not change v4.1's forecasts.** In three test hours from three
+  runs, building only its 600 features gave exactly the same grids as building all 6,560. It
+  saves little for this model: about 15 seconds of preparation per forecast hour instead of 17,
+  with other jobs running. Nearly all of the speedup comes from the faster tree code and
+  smaller models.
+- The version comparison and case maps were rerun with v4.1. The comparison no longer includes
+  v1.0 or v2.
 
 ## v4.0 (2026-12-24)
 
-**Impact: major for wind, moderate for tornado calibration, little change for hail.**
+**Impact: major for wind, moderate for tornado calibration, little change for hail, and held
+back by a training fault.** The fault, found after release, clearly damaged 9 of the 27 hazard
+models, 6 of them for tornadoes, so the scores below probably understate what its new labels and
+data can do. They cover hazard probabilities only, not intensity.
+
+**4 bug fixes:** wind labels, calibrators that stopped too early, skipped training files,
+and calibration on only part of the Saturday rows.
+
+**7 changes:** training period to 2026, newer SPC tornado database, zstd files, skipping
+unused smoothing, 911 added hours, scoring every version on the same Sundays, and new commands.
+
 On hours with 20 or more severe reports:
 
 | | AUPRC, v3 | AUPRC, v4.0 | Brier skill, v3 | Brier skill, v4.0 | Forecast/observed, v3 | Forecast/observed, v4.0 |
@@ -234,6 +476,11 @@ On hours with 20 or more severe reports:
   tornado (1.21 instead of 1.32 recalibrated), 1.94 instead of 2.04 for wind, and 0.91
   instead of 0.95 for hail.
 
+- The intensity and Peak Intensity Bin models probably have far too many trees (600 per
+  bin), as in every earlier version. In v4.1's tests at 300 features, that many score worse
+  than guessing the average mix. On the Sundays, by a different score, v4.0's own models beat
+  that guess slightly for tornado and hail intensity but not for wind or for any PIB.
+
 ## Problems found later in v1.0 through v3
 
 Found in December 2026, after these versions were released. None of the models were
@@ -256,6 +503,11 @@ retrained, so the released versions still have them.
 - **Some data went unused.** The documented training command capped the rows read, which
   skipped whole data files, and calibrated on the first 250,000 Saturday rows. Fixed in v4.0.
 
+- **Intensity models probably have too many trees.** All of these versions use 600 per bin for
+  conditional intensity, and v3 for Peak Intensity Bins too. In v4.1's tests at 300 features,
+  about 50 is best for tornado and hail, and 600 scores worse than guessing the average mix.
+  These versions' own models were not scored this way. Planned fix in v4.1.
+
 The training fault found in v4.0 (oversized training steps) does **not** affect them. All
 171 released hazard models were checked on Saturday data: bags of the same model agree to
 within 0.004 AUC, and none shows the giant steps seen in v4.0.
@@ -265,6 +517,10 @@ within 0.004 AUC, and none shows the giant steps seen in v4.0.
 **Impact: minor for skill, major for products.** Adds Peak Intensity Bins, but no
 hazard's skill changes clearly from v2.1 (tornado and hail AUPRC +1% and under 1%, both
 within noise).
+
+**2 bug fixes:** PIB plot labels and incomplete report caches (both after release).
+
+**3 changes:** PIB models, DAT labels and 494 new features.
 
 - **Peak Intensity Bin (PIB) models:** a new 1-7 peak-intensity scale for each
   hazard, with its own plots.
@@ -292,11 +548,17 @@ within noise).
 unchanged, but its Brier skill clearly drops (0.023 to 0.005), mostly from the
 calibration bug fixed in v4.0.
 
+**0 bug fixes, 1 change:** 6 hazard bags instead of 3.
+
 - Retrained with 6 hazard bags instead of 3. Same features as v2.
 
 ## v2 (2026-06-21)
 
 **Impact: minor.** No clear change from v1.1 for any hazard, despite 980 new features.
+
+**1 bug fix:** truncated HRRR downloads.
+
+**2 changes:** 980 new features and `augment-data`.
 
 - 980 new features: 5 lapse-rate layers and 15 surface-boundary fields (gradients
   of 2 m temperature, 2 m dewpoint and 10 m wind), with their spatial means and
@@ -309,6 +571,10 @@ calibration bug fixed in v4.0.
 **Impact: major.** The clearest gain so far: AUPRC up 20% for wind and 9% for hail.
 Tornado is up 20%, but within noise. Wind probabilities run higher, so wind Brier
 skill gets worse.
+
+**1 bug fix:** bagging weights.
+
+**3 changes:** a full set of bags, netCDF caching and lower probability levels.
 
 - Fixed bagging weights: negatives are now weighted up to account for each bag
   seeing only a share of them.

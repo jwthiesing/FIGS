@@ -94,6 +94,18 @@ def cmd_select_features(args):
     print(f"kept {len(keep)} features -> {args.out}")
 
 
+def _dist_trees(text: str) -> dict:
+    """``50`` or ``tor=50,wind=10,hail=50`` -> trees per bin for every hazard."""
+    from .config import HAZARDS
+
+    if "=" not in text:
+        return {h: int(text) for h in HAZARDS}
+    trees = {k.strip(): int(v) for k, v in (part.split("=") for part in text.split(","))}
+    if set(trees) != set(HAZARDS):
+        raise SystemExit(f"--dist-trees needs one number, or one for each of {', '.join(HAZARDS)}")
+    return trees
+
+
 def cmd_train(args):
     import json
     from pathlib import Path
@@ -118,6 +130,10 @@ def cmd_train(args):
 
         if args.backend != "lightgbm" or args.no_band:
             raise SystemExit("--stream needs --backend lightgbm and lead bands")
+        if args.dist_features:
+            extra["dist_features"] = json.loads(Path(args.dist_features).read_text())
+        if args.dist_trees:
+            extra["dist_trees"] = _dist_trees(args.dist_trees)
         metrics = train_streamed(args.parquet, out_dir=args.models,
                                  max_rows_per_band=args.max_rows_per_band,
                                  calibrator=args.calibrator, n_bags=args.bags,
@@ -130,8 +146,10 @@ def cmd_train(args):
         # shutdown after LightGBM has run, so leave without library teardown.
         import os
         os._exit(0)
-    if args.hour_weights or args.resume or args.calib_skip_hours or args.us_only:
-        raise SystemExit("--hour-weights, --calib-skip-hours, --us-only and --resume need --stream")
+    if args.hour_weights or args.resume or args.calib_skip_hours or args.us_only \
+            or args.dist_features or args.dist_trees:
+        raise SystemExit("--hour-weights, --calib-skip-hours, --us-only, --resume, --dist-features "
+                         "and --dist-trees need --stream")
     metrics = train_all(args.parquet, out_dir=args.models, band=not args.no_band,
                         max_rows_per_band=args.max_rows_per_band, val_rows=args.val_rows,
                         backend=args.backend, calibrator=args.calibrator, n_bags=args.bags,
@@ -221,6 +239,12 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--models", default=None)
     t.add_argument("--features", default=None,
                    help="JSON feature list from select-features (default: every dataset feature)")
+    t.add_argument("--dist-features", default=None,
+                   help="with --stream: JSON feature list for the intensity and PIB models, from "
+                        "among --features (default: the same features)")
+    t.add_argument("--dist-trees", default=None,
+                   help="with --stream: trees per bin for the intensity and PIB models, e.g. 50 or "
+                        "tor=50,wind=10,hail=50 (default: --trees)")
     t.add_argument("--no-band", action="store_true")
     t.add_argument("--stream", action="store_true",
                    help="lightgbm only: bin the data part by part instead of loading it raw, so "

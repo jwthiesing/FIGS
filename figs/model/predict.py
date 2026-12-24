@@ -96,7 +96,8 @@ def _feature_matrix(valid_time, feat_cols, max_members, temporal, as_of=None):
         print(f"[warn] {valid_time:%Y-%m-%d %H}Z: source data missing for "
               f"{', '.join(sorted(points))}; predicting without it", file=sys.stderr, flush=True)
     cols = [feats[c] if c in feats else np.full((ny, nx), np.nan, np.float32) for c in feat_cols]
-    X = np.stack(cols, axis=0).reshape(len(feat_cols), ny * nx).T.astype(np.float32)
+    # row by row in memory, as the models read it
+    X = np.stack(cols, axis=0).reshape(len(feat_cols), ny * nx).T.astype(np.float32, order="C")
     return X, (ny, nx)
 
 
@@ -137,16 +138,16 @@ def _load_band_models(models_dir: Path, tags) -> dict:
             bag_paths = _hazard_bag_paths(models_dir, h, tag)
             if not bag_paths:
                 continue
-            entry = {"hazard_bags": [GBDTModel.load(p) for p in bag_paths]}
+            entry = {"hazard_bags": [GBDTModel.load(p).speed_up() for p in bag_paths]}
             cpath = models_dir / f"calib_{h}_{tag}.pkl"
             if cpath.exists():
                 entry["calib"] = Calibrator.load(cpath)
             ipath = models_dir / f"intensity_{h}_{tag}.pkl"
             if ipath.exists():
-                entry["intensity"] = GBDTModel.load(ipath)
+                entry["intensity"] = GBDTModel.load(ipath).speed_up()
             ppath = models_dir / f"pib_{h}_{tag}.pkl"
             if ppath.exists():
-                entry["pib"] = GBDTModel.load(ppath)
+                entry["pib"] = GBDTModel.load(ppath).speed_up()
             models[(h, tag)] = entry
     return models
 

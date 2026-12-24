@@ -20,8 +20,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..config import MODELS, PRODUCTS, SPC_PROB_LEVELS
+from ..config import MODELS, PRODUCTS, SEVERE_THRESHOLDS, SPC_PROB_LEVELS
 from ..data import grid, reports
+from ..data.labels import _severe_value_threshold
 from . import netcdf, plots, summary
 
 # v1.1 and v3 trained on none of these hours. v4 did not either, except that the two
@@ -35,7 +36,7 @@ CASES = {
     "2025-05-18 18Z": {"hours": (1, 12), "role": _SUNDAY},
 }
 
-# More cases for the SPC / v3 / v4.1 / v4.1 light comparison: every other weekend event v3
+# More cases for the practically perfect / SPC / v3 / v4.1 comparison: every other weekend event v3
 # has forecast, with one run each: the latest synoptic one whose saved hours do not miss
 # more of the start than an earlier run's. Run: (mapped hours, what happened). Every hour
 # is a UTC Saturday (used only for calibration) or Sunday (held out), which no version
@@ -65,25 +66,15 @@ def _menu_case(run: str, hours: tuple, what: str) -> dict:
     return {"hours": hours, "split": split, "what": what, "role": _ROLES[split] + far}
 
 
-# The comparison covers the cases above too, with the same runs, hours and labels.
-_FROM_CASES = {
-    "2021-12-10 21Z": ("calibration", "Mid-South and Ohio Valley, violent long-track tornadoes"),
-    "2024-04-27 18Z": ("calibration, then held out", "Oklahoma to Iowa, violent tornadoes and hail"),
-    "2024-05-19 18Z": ("held out, then trained on by v4.1", "Oklahoma and Kansas, significant wind and hail"),
-    "2025-05-18 18Z": ("held out, then trained on by v4.1", "Central and southern Plains, tornadoes and giant hail"),
-}
-COMPARISON_CASES = dict(sorted({
-    **{k: {**CASES[k], "split": split, "what": what} for k, (split, what) in _FROM_CASES.items()},
-    **{k: _menu_case(k, *v) for k, v in _MENU.items()}}.items()))
-COMPARISON = ("v3", "v4.1", "v4.1 light")
+COMPARISON_CASES = {k: _menu_case(k, *v) for k, v in _MENU.items()}
+COMPARISON = ("v3", "v4.1")
 
 # ``folder``: under Data/products. ``commit_of``: version whose models come from git
 # (see model.compare). ``models``: a local model folder.
 PANELS = {
     "v1.1": {"folder": "v1"},                 # these files were made by the v1.1 models
     "v3": {"folder": "v3", "commit_of": "v3"},
-    "v4.1": {"folder": "v4.1", "models": MODELS.parent / "models_v4_1"},
-    "v4.1 light": {"folder": "v4.1_light", "models": MODELS.parent / "models_v4_1_light"},
+    "v4.1": {"folder": "v4.1", "commit_of": "v4.1"},
 }
 
 NAMES = {"tor": "Tornado", "wind": "Wind", "hail": "Hail"}
@@ -95,7 +86,8 @@ TRACK_COLORS = {-1: "#CCCCCC", **dict(enumerate(plots.EF_COLORS)), 5: "#A188FC"}
 
 
 def current_period(version: str) -> str:
-    """Release date to last use, e.g. ``Jun 30 to Dec 22, 2026``. Release dates come from
+    """Release date to last use, e.g. ``6/30-12/22/2026`` (both years if
+    they differ). Release dates come from
     ``model.compare.VERSIONS``; last use is the newest HRRR run in the version's
     predictions folder, as a US Central date. (File dates are not used: rerunning an old
     case would change them.) Empty until the version is released."""
@@ -103,33 +95,41 @@ def current_period(version: str) -> str:
 
     from ..model.compare import VERSIONS
 
-    key = "v4.1" if version == "v4.1 light" else version       # released together
-    if "released" not in VERSIONS.get(key, {}):
+    if "released" not in VERSIONS.get(version, {}):
         return ""
-    start = datetime.strptime(VERSIONS[key]["released"], "%Y-%m-%d").date()
+    start = datetime.strptime(VERSIONS[version]["released"], "%Y-%m-%d").date()
     runs = [datetime.strptime("_".join(f.stem.split("_")[1:3]), "%Y%m%d_%HZ").replace(tzinfo=timezone.utc)
             for f in (PRODUCTS / PANELS[version]["folder"]).glob("figs_*.nc")]
     end = max(runs).astimezone(ZoneInfo("America/Chicago")).date() if runs else start
     if end <= start:
-        return f"{start:%b %-d, %Y}"
-    return f"{start:%b %-d}{'' if start.year == end.year else f', {start.year}'} to {end:%b %-d, %Y}"
+        return f"{start:%-m/%-d/%Y}"
+    first = f"{start:%-m/%-d}" if start.year == end.year else f"{start:%-m/%-d/%Y}"
+    return f"{first}-{end:%-m/%-d/%Y}"
 
 
 @lru_cache
-def feature_count(version: str) -> str:
-    """E.g. ``1,200 features``, from the feature list saved with the version's models:
-    a local folder, or git for versions committed there. Empty until it is trained."""
+def model_size(version: str) -> str:
+    """E.g. ``600 features, 600 trees``: the probability models' features, and the trees
+    in each of their bags, read from the version's saved models: a local folder, or git
+    for versions committed there. Empty until it is trained."""
+    import pickle
     import subprocess
 
     from ..model.compare import ROOT, VERSIONS
 
+    names = "feature_cols.json", "hazard_tor_f1_6_bag0.pkl"
     if "commit" in VERSIONS.get(version, {}):
-        text = subprocess.check_output(["git", "-C", str(ROOT), "show",
-                                        f"{VERSIONS[version]['commit']}:Data/models/feature_cols.json"])
+        cols, model = (subprocess.check_output(["git", "-C", str(ROOT), "show",
+                                                f"{VERSIONS[version]['commit']}:Data/models/{n}"])
+                       for n in names)
     else:
-        path = PANELS[version].get("models", Path()) / "feature_cols.json"
-        text = path.read_text() if path.is_file() else ""
-    return f"{len(json.loads(text)):,} features" if text else ""
+        paths = [PANELS[version].get("models", Path()) / n for n in names]
+        if not all(f.is_file() for f in paths):
+            return ""
+        cols, model = (f.read_bytes() for f in paths)
+    booster = pickle.loads(model)._model
+    trees = getattr(booster, "booster_", booster).num_trees()
+    return f"{len(json.loads(cols)):,} features, {trees:,} trees"
 
 
 def parse(case: str) -> datetime:
@@ -216,7 +216,7 @@ def fill(versions=None, cases=None, *, workers: int = 2) -> None:
 
 
 def observed_between(start: datetime, end: datetime, hazard: str) -> pd.DataFrame:
-    """Tornado tracks, or wind/hail reports, from ``start`` to ``end`` (UTC). Wind is
+    """Tornado tracks, or severe wind/hail reports, from ``start`` to ``end`` (UTC). Wind is
     thunderstorm gusts only. Tornadoes after the SPC track database ends are storm
     reports, with the track and rating of the NWS damage survey (DAT) where there is one."""
     center, half = start + (end - start) / 2, (end - start).total_seconds() / 120
@@ -231,7 +231,7 @@ def observed_between(start: datetime, end: datetime, hazard: str) -> pd.DataFram
         r = r.assign(slat=r.lat, slon=r.lon, elat=r.lat, elon=r.lon,
                      ef=pd.to_numeric(r.ef, errors="coerce").fillna(-1).astype(int))
         return _add_surveys(r[reports.TRACK_COLUMNS], start, end)
-    return r
+    return r[r.magnitude >= _severe_value_threshold(hazard, SEVERE_THRESHOLDS)].reset_index(drop=True)
 
 
 def _miles_to_path(lat, lon, path) -> np.ndarray:
@@ -449,48 +449,122 @@ def _spc_grid(outlook, hazard) -> np.ndarray:
     return prob
 
 
+# Smoothing for both practically perfect fields. 120 km is usual for day-long outlooks. These
+# maps cover 6-12 hours, where maps made from half of the reports predicted the other half best
+# at 40-80 km for probability and, for wind and hail, about 80-100 km for intensity.
+PP_SIGMA_KM = 80.0
+
+
+PP_CIG_PRIOR = 5.0                  # pseudo-reports of the ordinary (<CIG1) mix
+
+
+def practically_perfect_cig(hazard: str, obs: pd.DataFrame) -> np.ndarray:
+    """CIG level (0-3) a forecaster who knew the reports could have drawn. Not a standard
+    product. At each cell the reports' intensities are averaged with the same
+    Gaussian (a report at the cell counts 1, one ``PP_SIGMA_KM`` away 0.61), together with
+    ``PP_CIG_PRIOR`` reports of the ordinary mix so that a single strong report does not
+    set the level, and the resulting mix goes through the CIG rule the forecasts use."""
+    from ..config import CIG_REFERENCE
+    from ..data.labels import intensity_bin
+    from . import cig
+
+    ordinary = np.array(CIG_REFERENCE[hazard]["<CIG1"], float)
+    mix = PP_CIG_PRIOR * (ordinary / ordinary.sum())[:, None, None] * np.ones((1, *grid.us_mask().shape))
+    gx, gy = _grid_xy()
+    if hazard == "tor":                                  # a track counts once, at its nearest point
+        x0, y0 = grid.lcc_forward(obs.slon.to_numpy(float), obs.slat.to_numpy(float))
+        x1, y1 = grid.lcc_forward(obs.elon.to_numpy(float), obs.elat.to_numpy(float))
+        size = obs.ef
+    else:
+        x0, y0 = grid.lcc_forward(*_obs_points(hazard, obs))
+        x1, y1, size = x0, y0, obs.magnitude
+    for a, b, c, d, v in zip(x0, y0, x1, y1, size):
+        k = intensity_bin(hazard, v)
+        if k < 0:                                        # EFU or not rated
+            continue
+        length2 = (c - a) ** 2 + (d - b) ** 2
+        t = np.clip(((gx - a) * (c - a) + (gy - b) * (d - b)) / length2, 0, 1) if length2 else 0.0
+        r2 = (gx - a - t * (c - a)) ** 2 + (gy - b - t * (d - b)) ** 2
+        mix[k] += np.exp(-r2 / (2 * (PP_SIGMA_KM * 1000) ** 2))
+    return cig.derive_cig_category(hazard, mix / mix.sum(axis=0))
+
+
+def _grid_xy():
+    gx, gy = grid.figs_xy()
+    return (gx, gy) if gx.ndim == 2 else np.meshgrid(gx, gy)
+
+
+def practically_perfect(hazard: str, obs: pd.DataFrame) -> np.ndarray:
+    """Practically perfect forecast on the FIGS grid: the probabilities a forecaster who
+    knew the reports could have drawn (Hitchens et al. 2013). Cells within 25 miles of an
+    event in the period are 1, then a Gaussian smooth."""
+    from scipy.ndimage import gaussian_filter
+    from scipy.spatial import cKDTree
+    from ..config import NEIGHBORHOOD_RADIUS_MI
+
+    hit = np.zeros(grid.us_mask().shape)
+    if obs.empty:
+        return hit
+    if hazard == "tor":                                  # points along each track, not only its ends
+        t = np.linspace(0, 1, 101)[:, None]
+        lon = (obs.slon.to_numpy(float) * (1 - t) + obs.elon.to_numpy(float) * t).ravel()
+        lat = (obs.slat.to_numpy(float) * (1 - t) + obs.elat.to_numpy(float) * t).ravel()
+    else:
+        lon, lat = _obs_points(hazard, obs)
+    gx, gy = _grid_xy()
+    x, y = grid.lcc_forward(lon, lat)
+    dist, _ = cKDTree(np.column_stack([x, y])).query(np.column_stack([gx.ravel(), gy.ravel()]))
+    hit[dist.reshape(hit.shape) <= NEIGHBORHOOD_RADIUS_MI * 1609.344] = 1
+    cell_km = abs(gx[0, 1] - gx[0, 0]) / 1000
+    return gaussian_filter(hit, PP_SIGMA_KM / cell_km, mode="constant")
+
+
 def plot_comparison(case: str, hazard: str):
-    """Two by two: the SPC outlook and v3 above v4.1 and v4.1 light. ``case``: see ``menu``."""
-    return plot_case(case, hazard, ("SPC", *COMPARISON))
+    """Practically perfect and the SPC outlook on top, v3 and v4.1 below. ``case``: see ``menu``."""
+    return plot_case(case, hazard, ("PP", "SPC", *COMPARISON))
 
 
 def plot_case(case: str, hazard: str, versions=None):
-    """One hazard, a panel per version, two per row (default: all four). ``"SPC"`` is the
-    SPC outlook. Returns the matplotlib figure, or None (with a note) if there were no
+    """One hazard, a panel per version (default: the SPC outlook and every version). ``"SPC"`` is the
+    SPC outlook and ``"PP"`` the practically perfect forecast. Returns the matplotlib figure, or None (with a note) if there were no
     reports and no forecast has a risk area."""
     import cartopy.crs as ccrs
     import cartopy.feature as cfeature
     import matplotlib.pyplot as plt
     from . import spc
 
-    versions = list(versions or PANELS)
-    fields = {v: period_max(case, v, hazard) for v in versions if v != "SPC"}
+    versions = list(versions or ("SPC", *PANELS))
+    fields = {v: period_max(case, v, hazard) for v in versions if v in PANELS}
     outlook = spc_outlook(case) if "SPC" in versions else None
     if outlook is not None:
-        fields = {"SPC": (_spc_grid(outlook, hazard), None), **fields}
+        fields["SPC"] = (_spc_grid(outlook, hazard), None)
     obs = observed(case, hazard)
+    if "PP" in versions:
+        fields["PP"] = (practically_perfect(hazard, obs), practically_perfect_cig(hazard, obs))
+    fields = {v: fields[v] for v in versions}
     if obs.empty and not _risk_area(fields.values(), hazard).any():
         print(f"{NAMES[hazard]}, {case} run: no reports and no risk areas, so no map")
         return None
     levels = SPC_PROB_LEVELS[hazard]
     proj = ccrs.LambertConformal(central_longitude=-97.5, central_latitude=38.5)
-    ours = [f for v, f in fields.items() if v != "SPC"]
+    ours = [f for v, f in fields.items() if v in PANELS]
     # with no reports, frame FIGS's risk areas, or SPC's if FIGS has none
     framed = ours if _risk_area(ours, hazard).any() else list(fields.values())
     box, outside = _map_box(proj, framed, hazard, obs, aspect=1.45,
                             west_of=spec_of(case).get("frame_west_of", {}).get(hazard))
-    rows = -(-len(versions) // 2)
-    fig, axs = plt.subplots(rows, 2, figsize=(13, 5.2 * rows), dpi=200,
+    cols = 2 if len(versions) in (2, 4) else min(3, len(versions))
+    rows = -(-len(versions) // cols)
+    fig, axs = plt.subplots(rows, cols, figsize=(6.5 * cols, 5.2 * rows + (.8 if rows == 1 else 0)), dpi=200,
                             subplot_kw={"projection": proj}, layout="constrained", squeeze=False)
     cf = None
     for ax, (v, f) in zip(axs.flat, fields.items()):
-        notes = [] if v == "SPC" else [t for t in (feature_count(v), current_period(v)) if t]
+        notes = [] if v not in PANELS else [t for t in (model_size(v), current_period(v)) if t]
         head = f"{v} ({'; '.join(notes)})" if notes else v
         ax.set_extent(box, crs=proj)
         ax.add_feature(cfeature.STATES, linewidth=.4, edgecolor="0.45")
         ax.add_feature(cfeature.COASTLINE, linewidth=.5)
         if f is None:
-            ax.set_title(head, loc="left", weight="bold")
+            ax.set_title(head, loc="left", weight="bold", fontsize=10.5)
             ax.text(.5, .5, "No predictions yet", transform=ax.transAxes, ha="center",
                     va="center", color="0.4", fontsize=13)
             continue
@@ -501,17 +575,25 @@ def plot_case(case: str, hazard: str, versions=None):
                         ha="center", va="center", color="0.4", fontsize=13)
             issued = datetime.strptime(str(outlook.PRODISS.iloc[0]), "%Y%m%d%H%M")
             head = f"SPC Day 1 outlook (issued {issued:%b %-d %H%MZ})"
+        elif v == "PP":
+            head = "Practically perfect (from the reports)"
+            if obs.empty:
+                ax.text(.5, .5, "No reports", transform=ax.transAxes, ha="center", va="center",
+                        color="0.4", fontsize=13)
+            else:
+                draw_forecast(ax, hazard, prob, cig)
         else:
             cf = draw_forecast(ax, hazard, prob, cig)
         draw_observed(ax, hazard, obs)
-        ax.set_title(head, loc="left", weight="bold")
-        if v != "SPC" or prob.any():
+        ax.set_title(head, loc="left", weight="bold", fontsize=10.5)
+        if v in PANELS or prob.any():
             ax.set_title(f"max {100 * np.nanmax(prob):.0f}%", loc="right", color="0.35", fontsize=10)
     if cf is not None:
         cb = fig.colorbar(cf, ax=axs, orientation="horizontal", shrink=.6, aspect=45, pad=.02, ticks=levels)
         cb.ax.set_xticklabels([f"{100 * p:g}%" for p in levels])
         cb.set_label("Highest hourly probability in the period" if outlook is None else
-                     "FIGS: highest hourly probability in the period.  SPC: probability for the whole day, to 12Z")
+                     "FIGS: highest hourly probability in the period.  SPC: probability for the whole day, to 12Z"
+                     + ("\nPractically perfect: reports in the period, smoothed" if "PP" in versions else ""))
     handles = legend_items(hazard, obs)
     if outlook is not None and (outlook[outlook.CATEGORY == spc.HAZARD_CATEGORY[hazard]].THRESHOLD == "SIGN").any():
         from matplotlib.patches import Patch

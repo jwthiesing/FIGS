@@ -60,6 +60,7 @@ class GBDTModel:
         self.resample_seed = resample_seed
         self._model = None
         self.classes_ = None
+        self.columns = None     # positions of the features used, if not all of those given
 
     # ------------------------------------------------------------------ #
     # sample-weight emulation
@@ -84,7 +85,7 @@ class GBDTModel:
     # fit / predict
     # ------------------------------------------------------------------ #
     def fit(self, X: np.ndarray, y: np.ndarray, sample_weight=None):
-        X = np.asarray(X, dtype=np.float32)
+        X = self._used(X)
         y = np.asarray(y).astype(np.int32)
         self.classes_ = np.unique(y)
         if self.backend == "mlx":
@@ -189,8 +190,28 @@ class GBDTModel:
         if hasattr(self._model, "set_params"):
             self._model.set_params(n_jobs=int(n))
 
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+    def speed_up(self) -> "GBDTModel":
+        """Use the faster tree evaluation in trees.py from now on (LightGBM only; same
+        output). Models it does not support keep LightGBM's own."""
+        from . import trees
+
+        if self.backend == "lightgbm" and trees.njit is not None:
+            try:
+                self._trees = trees.FlatTrees(getattr(self._model, "booster_", self._model))
+            except ValueError:
+                pass
+        return self
+
+    def _used(self, X) -> np.ndarray:
+        """The columns this model uses, as float32."""
         X = np.asarray(X, dtype=np.float32)
+        cols = getattr(self, "columns", None)         # models saved before v4.1 lack it
+        return X if cols is None else X[:, cols]
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        X = self._used(X)
+        if getattr(self, "_trees", None) is not None:
+            return self._trees.predict_proba(X, getattr(self, "num_threads", 0))
         if type(self._model).__name__ == "Booster":          # fit_dataset
             p = self._model.predict(X, num_threads=getattr(self, "num_threads", 0))
             return np.column_stack([1.0 - p, p])

@@ -1,4 +1,4 @@
-"""Score every released FIGS version on the same held-out Sundays.
+"""Score FIGS versions on the same held-out Sundays.
 
 Each version's trained models are read from git (or from a local folder for a
 version that isn't committed yet) and run on the test rows of the current dataset,
@@ -51,16 +51,21 @@ VERSIONS: dict[str, dict] = {
     # v3's models with only the calibrators refit (its tornado fits had stopped early)
     "v3 recal.": {"commit": "bb3dd23", "calib": DATA_ROOT / "calib_v3_refit"},
     "v4.0": {"commit": "471d159", "released": "2026-12-24"},
-    "v4.1": {"dir": DATA_ROOT / "models_v4_1"},
-    "v4.1 light": {"dir": DATA_ROOT / "models_v4_1_light"},
+    "v4.1": {"commit": "6f80558", "released": "2026-12-24"},
 }
 
 
+# Left out of the comparison unless named with ``--versions``.
+SKIPPED = ("v1.0", "v2")
+
+
 def available_versions() -> list[str]:
-    """Versions that can be scored now: committed ones, plus local folders whose
+    """Compared versions that can be scored now: committed ones, plus local folders whose
     training has finished (the last calibrator is the last file training writes)."""
     out = []
     for v, spec in VERSIONS.items():
+        if v in SKIPPED:
+            continue
         need = spec.get("calib") or spec.get("dir")
         if need is None or len(list(Path(need).glob("calib_*.pkl"))) >= 9:
             out.append(v)
@@ -240,7 +245,7 @@ def load(versions: list[str] | None = None, *, us_only: bool = True
     EF2+ coverage and their no-tornado counterparts; ``weak_busy``/``weak_quiet``/
     ``none`` = v4.1's weak-tornado and no-report hours), ``w`` (the row's
     weight including the hour weight) and ``ef2_hour`` (an EF2+ tornado occurred)."""
-    versions = versions or [v for v in VERSIONS if (CACHE / v).is_dir()]
+    versions = versions or [v for v in VERSIONS if v not in SKIPPED and (CACHE / v).is_dir()]
     names = set.intersection(*({p.name for p in (CACHE / v).glob("part-*.parquet")}
                                for v in ["labels", *versions]))
     names = sorted(names)

@@ -164,6 +164,7 @@ def train_streamed(parquet_path: str, out_dir: str | None = None, *,
                    max_rows_per_band: int | None = None, calibrator: str = "logistic",
                    n_bags: int = 3, features: list[str] | None = None, hour_weights=None,
                    calib_skip_hours=None, us_only: bool = False, resume: bool = False,
+                   dist_features: list[str] | None = None, dist_trees: dict | None = None,
                    threads: int = 8, bin_sample: int = 200_000,
                    seed: int = 0, **hp) -> dict:
     """Train every lead band with LightGBM without holding a raw feature matrix, so
@@ -175,8 +176,10 @@ def train_streamed(parquet_path: str, out_dir: str | None = None, *,
     validation row through all bags, then score and calibrate the bag mean.
     ``calib_skip_hours`` (CSV with valid_time) leaves those hours out of validation
     and calibration. ``us_only`` trains and calibrates on US cells only: storm reports
-    cover nothing else, so other cells are not real non-events. ``resume`` keeps model files that already exist in ``out_dir``
-    (calibrators are always refit)."""
+    cover nothing else, so other cells are not real non-events.
+    ``dist_features`` and ``dist_trees`` ({hazard: trees per bin}) give the intensity and
+    PIB models their own settings; the features must be among ``features``. ``resume``
+    keeps model files that already exist in ``out_dir`` (calibrators are always refit)."""
     import time
 
     import lightgbm as lgb
@@ -187,6 +190,14 @@ def train_streamed(parquet_path: str, out_dir: str | None = None, *,
     missing = sorted(set(feats) - set(all_feats))
     if missing:
         raise ValueError(f"{len(missing)} requested features not in dataset: {missing[:5]}")
+    dist_cols = None
+    if dist_features is not None:
+        at = {f: j for j, f in enumerate(feats)}
+        missing = sorted(set(dist_features) - set(at))
+        if missing:
+            raise ValueError(f"{len(missing)} intensity/PIB features are not among the "
+                             f"probability models' features: {missing[:5]}")
+        dist_cols = np.sort([at[f] for f in dist_features])
     out_dir = Path(out_dir) if out_dir else MODELS
     out_dir.mkdir(parents=True, exist_ok=True)
     cols_file = out_dir / "feature_cols.json"
@@ -201,8 +212,8 @@ def train_streamed(parquet_path: str, out_dir: str | None = None, *,
     def log(msg):
         print(f"[{_fmt(time.time() - t0)}] {msg}", flush=True)
 
-    def new_model(task):
-        return GBDTModel(task=task, backend="lightgbm", **hp)
+    def new_model(task, **own):
+        return GBDTModel(task=task, backend="lightgbm", **{**hp, **own})
 
     def save(model, path):                         # never leave a half-written model
         tmp = path.with_suffix(".tmp")
@@ -260,7 +271,9 @@ def train_streamed(parquet_path: str, out_dir: str | None = None, *,
                 y = sub[f"{h}_{'bin' if kind == 'intensity' else 'pib'}"].to_numpy()
                 idx = np.where((sub[h].to_numpy() == 1) & (y >= 0))[0]
                 if idx.size >= 50 and np.unique(y[idx]).size >= 2:
-                    m = new_model("multiclass")
+                    own = {"n_estimators": dist_trees[h]} if dist_trees else {}
+                    m = new_model("multiclass", **own)
+                    m.columns = dist_cols
                     m.fit(X[idx], y[idx], sample_weight=sub["weight"].to_numpy()[idx])
                     save(m, p)
                     log(f"{b.name}: {kind} {h} ({idx.size:,} rows)")

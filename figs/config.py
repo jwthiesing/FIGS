@@ -26,7 +26,6 @@ GRID_CACHE = DATA_ROOT / "grid"          # regrid weights + neighborhood indices
 PROCESSED = DATA_ROOT / "processed"      # feature/label parquet
 REPORTS_CACHE = DATA_ROOT / "reports"    # combined report DB cache
 MODELS = DATA_ROOT / "models"            # trained GBDT models + calibrators
-MODELS_LIGHT = DATA_ROOT / "models_light"  # the pruned-further, faster set (from v4.1)
 PRODUCTS = DATA_ROOT / "products"        # output plots / animations
 STATIC_CACHE = DATA_ROOT / "static"      # terrain / static geography cache
 

@@ -1,15 +1,5 @@
-# FIGS dependencies.
-#
-# Installed in the current env: numpy, scipy, pandas, xarray, matplotlib,
-# cartopy, metpy, requests.
-#
-# NOT yet installed (needed before the relevant milestone):
-#   - herbie-data   : HRRR retrieval from S3 (M1 fetch / M4 ensemble)
-#   - cfgrib        : GRIB2 reading backend for xarray (M1)
-#   - eccodes       : cfgrib's GRIB engine (system/conda package)
-#   - pyarrow       : parquet training matrices (M5/M6)
-#   - mlx           : Apple-Silicon array framework (M5/M6)
-#   - mlx-boosting  : GBDT on MLX (M5/M6) — fallback: lightgbm / xgboost
+# FIGS dependencies (conda env "met", Python 3.14, Apple Silicon).
+# eccodes, the GRIB library behind cfgrib, is easiest to install with conda.
 
 numpy
 scipy
@@ -17,16 +7,24 @@ pandas
 xarray
 matplotlib
 cartopy
+shapely
+geopandas      # SPC outlooks
 metpy
 requests
 
-# Retrieval / IO (install before M1 fetch + M5 training)
+# HRRR download and dataset files
 herbie-data
 cfgrib
+eccodes
 pyarrow
 
-# Model (install before M5; fallbacks listed)
-mlx
-mlx-boosting
-# lightgbm   # fallback GBDT if mlx-boosting lacks sample weights / multiclass
-# xgboost    # fallback GBDT
+# Models
+lightgbm       # trains and runs every released version
+scikit-learn   # calibration
+numba          # fast tree evaluation in forecasts (optional: falls back to LightGBM)
+mlx            # optional training backend (--backend mlx), Apple Silicon only
+mlx-boosting   # optional training backend (--backend mlx)
+
+# Optional: rebuild the terrain fields from SRTM (figs/data/static.py)
+# elevation
+# rasterio
