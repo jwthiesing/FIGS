@@ -44,7 +44,7 @@ PROB_COLORS = {
 CAT_COLORS = {0: "#c1e9c1", 1: "#66a366", 2: "#ffe066", 3: "#ffa366", 4: "#e06666", 5: "#ee99ee"}
 
 # EF-scale (tornado intensity) discrete palette, EF0 -> EF4+ in bin order.
-# EF4+ uses the EF4 colour (the EF5/cat5 colour A188FC is intentionally unused).
+# EF4+ uses the EF4 colour; observed EF5 tracks have their own (case_maps.TRACK_COLORS).
 EF_COLORS = ["#4DFFFF", "#FFFFD9", "#FFD98C", "#FF9E59", "#FF738A"]
 
 # CIG / intensity hatching: CIG1 dotted, CIG2 solid diagonal, CIG3 solid crosshatch.

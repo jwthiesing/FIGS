@@ -145,6 +145,11 @@ Planned; may change before release.
   - **All gradients** (5,310 features, 81% of the total): a last resort, for v4.1 light
     only. This would be a very drastic step that could significantly hurt skill, and
     it may not be needed if the smaller cuts above make v4.1 light fast enough.
+- Case map notebook: a four-panel SPC outlook / v3 / v4.1 / v4.1 light figure for the four
+  original cases and 6 more weekend events that v3 had already forecast (done; the v4.1 panels fill in once
+  the models are trained). Tornadoes newer than the SPC database now get their track and EF
+  rating from NWS damage surveys (DAT). On two 2025 outbreaks with final SPC ratings, 57 of
+  58 matched tornadoes had the same rating.
 - Still to do before release, in order:
   1. Redo the ranking and depth tests with the training fix (running), then the group tests.
   2. Time a full forecast at each candidate depth, then choose the v4.1 and light depths.

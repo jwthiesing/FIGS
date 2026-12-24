@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import tempfile
+import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -73,9 +74,16 @@ def fetch_spc_outlooks(date: datetime, *, day: int = 1, cache_dir: str | Path | 
 
     import requests
 
-    r = requests.get(GIS_URL, params={"d": day, "type": "C", "sts": _ts(sts), "ets": _ts(ets)},
-                     timeout=120)
-    r.raise_for_status()
+    params = {"d": day, "type": "C", "sts": _ts(sts), "ets": _ts(ets)}
+    for attempt in range(4):                            # the server drops out briefly at times
+        try:
+            r = requests.get(GIS_URL, params=params, timeout=(10, 60))
+            r.raise_for_status()
+            break
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            time.sleep(3)
     with tempfile.TemporaryDirectory() as td:
         zipfile.ZipFile(io.BytesIO(r.content)).extractall(td)
         shp = next(p for p in Path(td).iterdir() if p.suffix == ".shp")
@@ -121,13 +129,14 @@ def select_issuance(gdf, target: datetime, valid_time: datetime | None = None):
     return g[g["ISSUE"] == issues[0]].copy()
 
 
-def plot_spc_outlook(ax, gdf, hazard: str, colors, *, sign_hatch: bool = True):
+def plot_spc_outlook(ax, gdf, hazard: str, colors, *, sign_hatch: bool = True,
+                     legacy_hatch: str = "//"):
     """Draw the SPC probabilistic outlook for ``hazard`` (filled by THRESHOLD using
     the matching FIGS ``colors``) on a cartopy ``ax``. Higher probabilities draw on
     top; the significant-severe / conditional-intensity area is hatched.
 
     Significant-severe encoding differs by SPC system:
-      * legacy (pre-2026-03-03): a single ``THRESHOLD == "SIGN"`` area → '//' hatch;
+      * legacy (pre-2026-03-03): a single ``THRESHOLD == "SIGN"`` area → ``legacy_hatch``;
       * new system (2026+): ``THRESHOLD`` ∈ {"CIG1","CIG2","CIG3"} tiers → hatched
         with the FIGS ``CIG_HATCH`` patterns (dots / diagonal / crosshatch), so the
         SPC panel reads the same way as the FIGS CIG overlay.
@@ -156,7 +165,7 @@ def plot_spc_outlook(ax, gdf, hazard: str, colors, *, sign_hatch: bool = True):
     if sign_hatch:
         # new-system CIG tiers (FIGS hatch patterns) + legacy single SIGN area
         for label, hatch in (("CIG1", CIG_HATCH[1]), ("CIG2", CIG_HATCH[2]),
-                             ("CIG3", CIG_HATCH[3]), ("SIGN", "//")):
+                             ("CIG3", CIG_HATCH[3]), ("SIGN", legacy_hatch)):
             layer = sub[sub["THRESHOLD"] == label]
             if len(layer):
                 ax.add_geometries(layer.geometry, crs=pc, facecolor="none",
