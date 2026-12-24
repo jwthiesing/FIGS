@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +40,7 @@ from ..config import (
     PREDICT_SMOOTH_RADII_MI,
 )
 from ..data import dataset
+from ..features import assemble
 from ..data.grid import MI_TO_KM
 from .calibrate import Calibrator
 from .wrapper import GBDTModel
@@ -80,8 +82,19 @@ def _postprocess(out: dict, radii_mi=PREDICT_SMOOTH_RADII_MI) -> dict:
 
 def _feature_matrix(valid_time, feat_cols, max_members, temporal, as_of=None):
     """(ncells, nfeat) feature matrix + grid shape, ordered to match training."""
-    feats = dataset._features_for_valid(valid_time, max_members, temporal, as_of=as_of)
+    feats = dataset._features_for_valid(valid_time, max_members, temporal, as_of=as_of,
+                                        needed=set(feat_cols))
     ny, nx = next(iter(feats.values())).shape
+    missing = [c for c in feat_cols if c not in feats]
+    if missing:
+        points = assemble.point_fields(
+            {c.removesuffix("_prev").removesuffix("_next") for c in missing})
+        unknown = sorted(p for p in points if not assemble.optional_input(p))
+        if unknown:
+            raise ValueError(f"the model uses {len(missing)} features this code did not "
+                             f"produce, from: {', '.join(unknown[:10])}")
+        print(f"[warn] {valid_time:%Y-%m-%d %H}Z: source data missing for "
+              f"{', '.join(sorted(points))}; predicting without it", file=sys.stderr, flush=True)
     cols = [feats[c] if c in feats else np.full((ny, nx), np.nan, np.float32) for c in feat_cols]
     X = np.stack(cols, axis=0).reshape(len(feat_cols), ny * nx).T.astype(np.float32)
     return X, (ny, nx)

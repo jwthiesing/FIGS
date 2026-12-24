@@ -80,13 +80,70 @@ def _dataset_target(path: str):
     return p
 
 
+def write_parquet(df: pd.DataFrame, path) -> None:
+    """Write one part file: zstd + byte-stream-split floats, no dictionaries (the
+    default snappy + dictionary encoding is LARGER than raw float32 on these
+    near-unique columns). Lossless. Written to a temp name then renamed, so an
+    interrupted write never leaves a truncated part."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    table = pa.Table.from_pandas(df, preserve_index=False)
+    floats = [f.name for f in table.schema if pa.types.is_floating(f.type)]
+    other = [n for n in table.column_names if n not in set(floats)]
+    tmp = f"{path}.tmp"
+    pq.write_table(table, tmp, compression="zstd", use_dictionary=other,
+                   column_encoding={c: "BYTE_STREAM_SPLIT" for c in floats})
+    os.replace(tmp, path)
+
+
+def relabel_part(src, dst) -> dict:
+    """Copy one part file to ``dst`` with every label column recomputed from the
+    current report rules (features, sampling and weights untouched). Weights stay
+    valid because each row keeps the retention probability it was sampled with."""
+    df = pd.read_parquet(src)
+    old = {h: int(df[h].sum()) for h in HAZARDS}
+    for vt, idx in df.groupby("valid_time", sort=False).indices.items():
+        lab = labels_mod.build_labels(pd.Timestamp(vt).to_pydatetime())
+        iy, ix = df["iy"].to_numpy()[idx], df["ix"].to_numpy()[idx]
+        for c in LABEL_COLS:
+            col = df[c].to_numpy(copy=True)
+            col[idx] = lab[c][iy, ix]
+            df[c] = col
+    write_parquet(df, dst)
+    return {h: (old[h], int(df[h].sum())) for h in HAZARDS}
+
+
+def relabel_dataset(src: str, out: str, *, workers: int = 4) -> str:
+    """Relabel a whole dataset into a NEW dataset (zstd), leaving ``src`` alone.
+    Parts already present in the output are skipped, so it can be resumed."""
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from pathlib import Path
+
+    parts = sorted(Path(_dataset_target(src)).glob("*.parquet"))
+    out_dir = _parts_dir(out)
+    if out_dir.resolve() == Path(_dataset_target(src)).resolve():
+        raise ValueError("relabel output must differ from the source dataset")
+    todo = [p for p in parts if not (out_dir / p.name).exists()]
+    t0, tot = time.time(), {h: [0, 0] for h in HAZARDS}
+    with ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
+        futs = [ex.submit(relabel_part, p, out_dir / p.name) for p in todo]
+        for i, f in enumerate(as_completed(futs), 1):
+            for h, (a, b) in f.result().items():
+                tot[h][0] += a
+                tot[h][1] += b
+            if i % 20 == 0 or i == len(todo):
+                _progress(i, len(todo), t0, f"positives old->new {tot}")
+    return str(out_dir)
+
+
 def _write_part(frames: list, parts_dir, idx: int) -> int:
     """Concatenate a small batch of sample frames into one part file, return the
     next part index. Frees nothing here; caller clears ``frames``."""
     frames = [f for f in frames if f is not None and len(f)]
     if not frames:
         return idx
-    pd.concat(frames, ignore_index=True).to_parquet(parts_dir / f"part-{idx:05d}.parquet", index=False)
+    write_parquet(pd.concat(frames, ignore_index=True), parts_dir / f"part-{idx:05d}.parquet")
     return idx + 1
 
 
@@ -266,6 +323,79 @@ def read_split(path: str, *, feature_cols, aux_cols, split: str = "train", filte
     return X[:off], aux
 
 
+def scan_rows(path: str, *, aux_cols, fmin=None, fmax=None, hour_weights=None,
+              max_hour_weight: float = 25.0, threads: int = 8) -> pd.DataFrame:
+    """Small columns only: one line per dataset row (optionally one lead band) with its
+    location (``part`` index, ``row`` within the part) + ``split`` + ``aux_cols``.
+    Choose rows from this, then fetch their features with ``iter_features``.
+
+    ``hour_weights`` (CSV with valid_time, hour_weight) multiplies ``weight`` for hours
+    that were built as a sample of many similar ones. It is capped at
+    ``max_hour_weight`` so that a few quiet hours cannot dominate the fit."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    cols = list(dict.fromkeys(["split", "valid_time", "weight", *aux_cols]))
+    if fmin is not None:
+        cols = list(dict.fromkeys([*cols, "fxx"]))
+
+    def one(ip):
+        i, p = ip
+        d = pd.read_parquet(p, columns=cols)
+        d.insert(0, "row", np.arange(len(d), dtype=np.int32))
+        d.insert(0, "part", np.int32(i))
+        return d if fmin is None else d[(d["fxx"] >= fmin) & (d["fxx"] <= fmax)]
+
+    with ThreadPoolExecutor(threads) as ex:
+        out = pd.concat(ex.map(one, enumerate(dataset_parts(path))), ignore_index=True)
+    if hour_weights is not None:
+        hw = pd.read_csv(hour_weights)
+        hw = pd.Series(hw["hour_weight"].to_numpy(), index=pd.to_datetime(hw["valid_time"], utc=True))
+        f = pd.to_datetime(out["valid_time"], utc=True).map(hw).fillna(1.0).clip(upper=max_hour_weight)
+        out["weight"] = (out["weight"] * f).astype(np.float32)
+    return out
+
+
+def dataset_parts(path: str) -> list:
+    """The dataset's part files, in order (``scan_rows`` part index)."""
+    from pathlib import Path
+
+    target = Path(_dataset_target(path))
+    return sorted(target.glob("*.parquet")) if target.is_dir() else [target]
+
+
+def iter_features(path: str, rows: pd.DataFrame, feature_cols, *, threads: int = 8):
+    """Yield the float32 feature matrix of the selected ``rows`` one part at a time.
+    ``rows`` comes from ``scan_rows`` and must be sorted by part, row; the blocks
+    follow that order. ``threads`` parts are read ahead (~1 GB each)."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pyarrow.parquet as pq
+
+    parts, feature_cols = dataset_parts(path), list(feature_cols)
+    part, row = rows["part"].to_numpy(), rows["row"].to_numpy()
+    if len(part) and (np.diff(part.astype(np.int64) * 10**8 + row) <= 0).any():
+        raise ValueError("rows must be sorted by part, row and unique")
+    ids, start = np.unique(part, return_index=True)
+    groups = np.split(row, start[1:])
+
+    def one(i, r):
+        t = pq.read_table(parts[i], columns=feature_cols, use_threads=False)
+        X = np.empty((len(feature_cols), len(r)), np.float32)
+        for j, c in enumerate(feature_cols):
+            X[j] = t.column(c).to_numpy()[r]
+        return np.ascontiguousarray(X.T)
+
+    todo, ahead = iter(zip(ids, groups)), deque()
+    with ThreadPoolExecutor(threads) as ex:
+        for i, r in todo:
+            ahead.append(ex.submit(one, i, r))
+            if len(ahead) >= threads:
+                yield ahead.popleft().result()
+        while ahead:
+            yield ahead.popleft().result()
+
+
 def dataset_feature_columns(path: str) -> list[str]:
     """Feature-column names from the dataset schema (cheap — reads no row data)."""
     import pyarrow.parquet as pq
@@ -296,17 +426,23 @@ def severe_valid_hours(start: datetime, end: datetime, *, min_reports: int = 1) 
 
 
 def _features_for_valid(valid_time: datetime, max_members: int, temporal: bool,
-                        as_of: datetime | None = None) -> dict:
+                        as_of: datetime | None = None,
+                        needed: set[str] | None = None) -> dict:
     """Feature dict for a valid time; with ``temporal`` also merges t-1 / t+1
     feature fields (suffixed ``_prev`` / ``_next``) and the ensemble prob fields.
     ``as_of`` (issuance/primary-run time) caps the time-lagged ensemble for
     real-time-faithful samples; the t-1/t+1 fields are capped at the same time."""
+    # temporal variants reuse the same base names, so strip their suffixes
+    base_needed = None if needed is None else {
+        n.removesuffix("_prev").removesuffix("_next") for n in needed}
+
     def one(vt):
-        inp = ensemble.assemble_inputs(vt, max_members, as_of=as_of)
+        inp = ensemble.assemble_inputs(vt, max_members, as_of=as_of,
+                                       points=assemble.point_fields(base_needed))
         # prob_fields are merged AND spatially smoothed inside compute_features;
         # valid_time drives the theoretical solar-irradiance features.
         return assemble.compute_features(inp["iso"], inp["sfc"], prob_fields=inp["prob_fields"],
-                                         valid_time=vt)
+                                         valid_time=vt, needed=base_needed)
 
     feats = one(valid_time)
     if temporal:
@@ -648,7 +784,7 @@ def augment_features(path: str, *, max_members: int = 6, temporal: bool = False,
                 # cleanly, then attach all new columns in ONE concat (no fragmentation).
                 df = df.drop(columns=[c for c in col_names if c in df.columns])
                 df = pd.concat([df, new_df], axis=1)
-            df.to_parquet(p, index=False)
+            write_parquet(df, p)
             n_added = len(col_names) if col_names is not None else 0
             print(f"  [{pi + 1}/{len(parts)}] {p.name}: +{n_added} cols, "
                   f"{done_groups}/{total_groups} samples | {_fmt_eta(time.time() - t0)} elapsed",

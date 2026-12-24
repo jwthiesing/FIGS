@@ -69,6 +69,7 @@ PRS_CF_TO_KEY = {"t": "tmp", "dpt": "dpt", "u": "ugrd", "v": "vgrd", "gh": "hgt"
 # idx label is e.g. ":TMP:850 mb:"; we alternate the wanted integer levels.
 _LVL_RE = "|".join(str(int(_l)) for _l in FETCH_ISOBARIC_LEVELS)
 PRS_SEARCH = rf":(TMP|DPT|UGRD|VGRD|HGT|VVEL):({_LVL_RE}) mb:"
+PRS_SEARCH_NO_VVEL = rf":(TMP|DPT|UGRD|VGRD|HGT):({_LVL_RE}) mb:"
 
 # Surface fields: normalized key -> idx search string. uh03/uh25 use the two
 # updraft-helicity layers independently. Native HRRR CAPE/CIN (surface + 90/180 mb
@@ -244,6 +245,16 @@ def _open(H, search, overwrite: bool = False):
     return res if isinstance(res, list) else [res]
 
 
+def _smaller_search(H, full: str, small: str) -> str:
+    """The search to fetch when only part of ``full`` is needed: ``full`` if that file
+    is already in the cache (it holds everything, so there is nothing to download),
+    otherwise ``small``."""
+    if small == full or not small:
+        return full
+    path = _with_retry(lambda: H.get_localFilePath(full), what="inventory")
+    return full if path.exists() else small
+
+
 def _single_field(H, search) -> np.ndarray:
     """Fetch a search expected to resolve to one 2-D field; return it (ny, nx),
     squeezing any singleton level dimension. Raises KeyError if the search
@@ -262,7 +273,8 @@ def _single_field(H, search) -> np.ndarray:
     raise KeyError(f"no variable matched search {search!r}")
 
 
-def isobaric_cube(run: datetime, fxx: int, regrid=None, *, cached_only: bool = False) -> dict[str, np.ndarray]:
+def isobaric_cube(run: datetime, fxx: int, regrid=None, *, cached_only: bool = False,
+                  vvel: bool = True) -> dict[str, np.ndarray]:
     """Return 3-D isobaric fields as (nlev, ny, nx) arrays, surface-first.
 
     Keys: 'tmp', 'dpt', 'ugrd', 'vgrd', 'hgt', 'vvel' plus 'levels' (the pressure
@@ -272,8 +284,11 @@ def isobaric_cube(run: datetime, fxx: int, regrid=None, *, cached_only: bool = F
     ``regrid`` (a callable on a native 2-D field) is applied per level as each
     variable is read, and the native array is freed immediately — so the full
     native cube (~1 GB/member) is never held in memory at once. Output is float32.
+    ``vvel=False`` leaves out vertical velocity, the one variable that only point
+    features use.
     """
     H = _herbie(run, fxx, "prs", cached_only=cached_only)
+    search = PRS_SEARCH if vvel else _smaller_search(H, PRS_SEARCH, PRS_SEARCH_NO_VVEL)
     # Concurrent S3 byte-range fetches can truncate the read, leaving some
     # variables with fewer pressure levels than others (an inconsistent cube that
     # crashes the profile interpolation downstream). Verify every variable has the
@@ -283,7 +298,7 @@ def isobaric_cube(run: datetime, fxx: int, regrid=None, *, cached_only: bool = F
         out: dict[str, np.ndarray] = {}
         levels = None
         malformed = []  # vars whose native levels weren't full (ny, nx) -> refetch
-        for ds in _open(H, PRS_SEARCH, overwrite=(attempt > 0)):
+        for ds in _open(H, search, overwrite=(attempt > 0)):
             if "isobaricInhPa" not in ds.coords:
                 ds.close()
                 continue
@@ -291,7 +306,7 @@ def isobaric_cube(run: datetime, fxx: int, regrid=None, *, cached_only: bool = F
             order = np.argsort(-levs)
             for var in ds.data_vars:
                 key = PRS_CF_TO_KEY.get(str(var))
-                if key is None:
+                if key is None or (key == "vvel" and not vvel):
                     continue
                 native = np.asarray(ds[var].values, dtype=np.float32)[order]
                 # verify each level is the full native grid BEFORE regridding —
@@ -346,13 +361,15 @@ def _iter_levels(da, tol):
         yield float(np.atleast_1d(da[tol].values)[0]), da
 
 
-def _map_surface(dss) -> dict[str, np.ndarray]:
+def _map_surface(dss, keys=None) -> dict[str, np.ndarray]:
     """Map the combined-search surface datasets to FIGS-normalized keys, handling
-    the multi-layer fields (UH, RELV, ML CAPE/CIN) by their level values."""
+    the multi-layer fields (UH, RELV, ML CAPE/CIN) by their level values. ``keys``
+    limits which fields are read."""
     out: dict[str, np.ndarray] = {}
 
-    def a(da):
-        return np.asarray(da.values, dtype=float)
+    def put(key, da):
+        if keys is None or key in keys:
+            out[key] = np.squeeze(np.asarray(da.values, dtype=float))
 
     for ds in dss:
         for v in ds.data_vars:
@@ -362,27 +379,27 @@ def _map_surface(dss) -> dict[str, np.ndarray]:
             if name in _SFC_SCALAR and tol != "pressureFromGroundLayer":
                 # surface cape/cin handled below; everything else is a plain scalar
                 if not (name in ("cape", "cin")):
-                    out[_SFC_SCALAR[name]] = np.squeeze(a(da))
+                    put(_SFC_SCALAR[name], da)
             if name == "cape" and tol == "surface":
-                out["hrrr_sbcape"] = np.squeeze(a(da))
+                put("hrrr_sbcape", da)
             elif name == "cin" and tol == "surface":
-                out["hrrr_sbcin"] = np.squeeze(a(da))
+                put("hrrr_sbcin", da)
             elif name in ("cape", "cin") and tol == "pressureFromGroundLayer":
                 key = "mlcape" if name == "cape" else "mlcin"
                 for p, lvl in _iter_levels(da, tol):
-                    out[f"hrrr_{key}{int(round(p)) // 100}"] = np.squeeze(a(lvl))
+                    put(f"hrrr_{key}{int(round(p)) // 100}", lvl)
             elif name == "unknown" and tol == "heightAboveGroundLayer":  # MXUPHL
                 for top, lvl in _iter_levels(da, tol):
                     if int(round(top)) == 3000:
-                        out["uh03"] = np.squeeze(a(lvl))
+                        put("uh03", lvl)
                     elif int(round(top)) == 5000:
-                        out["uh25"] = np.squeeze(a(lvl))
+                        put("uh25", lvl)
             elif name == "max_vo" and tol == "heightAboveGroundLayer":  # RELV
                 for top, lvl in _iter_levels(da, tol):
                     if int(round(top)) == 1000:
-                        out["relv01"] = np.squeeze(a(lvl))
+                        put("relv01", lvl)
                     elif int(round(top)) == 2000:
-                        out["relv02"] = np.squeeze(a(lvl))
+                        put("relv02", lvl)
     return out
 
 
@@ -390,20 +407,27 @@ def _map_surface(dss) -> dict[str, np.ndarray]:
 _SFC_REQUIRED = ("t2m", "td2m", "u10", "v10", "psfc", "zsfc")
 
 
-def surface_fields_combined(run: datetime, fxx: int, *, cached_only: bool = False) -> dict[str, np.ndarray]:
+def surface_fields_combined(run: datetime, fxx: int, *, cached_only: bool = False,
+                            keys=None) -> dict[str, np.ndarray]:
     """Like ``surface_fields`` but fetches all surface fields in ONE download +
     one cfgrib open (≈3x faster, far fewer requests), then maps + adds soil.
 
     Verifies the essential fields are present and re-fetches fresh (overwrite) if a
     concurrent byte-range read truncated the file — the surface analog of the
-    ``isobaric_cube`` self-heal (else a missing 't2m' crashes profile building)."""
+    ``isobaric_cube`` self-heal (else a missing 't2m' crashes profile building).
+
+    ``keys`` limits the fetch to those fields plus the essential ones."""
+    want = None if keys is None else set(keys) | set(_SFC_REQUIRED)
     H = _herbie(run, fxx, "sfc", cached_only=cached_only)
     combined = "|".join(SFC_SEARCHES.values())
+    if want is not None:
+        combined = _smaller_search(H, combined, "|".join(
+            q for k, q in SFC_SEARCHES.items() if k in want))
     out, missing = {}, None
     for attempt in range(3):
         dss = _open(H, combined, overwrite=(attempt > 0))
         try:
-            out = _map_surface(dss)
+            out = _map_surface(dss, want)
         except Exception as e:  # noqa: BLE001 - a truncated read can make the level
             # mapping itself raise (e.g. a collapsed level dim); treat as a failed
             # attempt so the loop re-fetches rather than crashing the forecast.
@@ -426,8 +450,9 @@ def surface_fields_combined(run: datetime, fxx: int, *, cached_only: bool = Fals
         raise RuntimeError(f"surface_fields_combined {run:%Y-%m-%d %H}Z f{fxx:02d}: missing "
                            f"{missing} after 3 fetches; reduce predict --workers")
     # soil lives in the pressure product
-    Hp = _herbie(run, fxx, "prs", cached_only=cached_only)
-    for key, search in SOIL_SEARCHES.items():
+    soil = {k: q for k, q in SOIL_SEARCHES.items() if want is None or k in want}
+    Hp = _herbie(run, fxx, "prs", cached_only=cached_only) if soil else None
+    for key, search in soil.items():
         try:
             out[key] = _single_field(Hp, search)
         except Exception:  # noqa: BLE001
@@ -437,19 +462,24 @@ def surface_fields_combined(run: datetime, fxx: int, *, cached_only: bool = Fals
     return out
 
 
-def surface_prob_fields(run: datetime, fxx: int) -> dict[str, np.ndarray]:
+PROB_KEYS = ("refc", "refd", "uh03", "uh25")
+
+
+def surface_prob_fields(run: datetime, fxx: int, keys=PROB_KEYS) -> dict[str, np.ndarray]:
     """Fetch ONLY the ensemble-probability source fields (REFC/REFD/UH 0-3 & 2-5 km)
     in one small combined download. Used for lagged ensemble members, which
-    contribute only the probability fields (not the deterministic state)."""
+    contribute only the probability fields (not the deterministic state). ``keys``
+    limits which of the four are fetched."""
     H = _herbie(run, fxx, "sfc")
-    search = "|".join(SFC_SEARCHES[k] for k in ("refc", "refd", "uh03", "uh25"))
+    search = _smaller_search(H, "|".join(SFC_SEARCHES[k] for k in PROB_KEYS),
+                             "|".join(SFC_SEARCHES[k] for k in PROB_KEYS if k in keys))
     dss = _open(H, search)
     try:
-        mapped = _map_surface(dss)
+        mapped = _map_surface(dss, keys)
     finally:
         for ds in dss:
             ds.close()
-    return {k: mapped[k] for k in ("refc", "refd", "uh03", "uh25") if k in mapped}
+    return {k: mapped[k] for k in PROB_KEYS if k in mapped}
 
 
 def surface_fields(run: datetime, fxx: int) -> dict[str, np.ndarray]:

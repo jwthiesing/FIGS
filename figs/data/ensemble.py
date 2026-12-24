@@ -47,14 +47,27 @@ def _native(v) -> bool:
     return v is not None and getattr(v, "shape", None) == _NATIVE_SHAPE
 
 
-def _member_state(run: datetime, fxx: int):
+def fields_to_fetch(points: set[str] | None) -> tuple[bool, set | None, tuple]:
+    """What HRRR must supply for these feature fields (``assemble.point_fields``):
+    (vertical velocity?, surface fields or None for all, reflectivity/UH fields)."""
+    if points is None:
+        return True, None, hrrr_store.PROB_KEYS
+    prob = tuple(k for k in hrrr_store.PROB_KEYS
+                 if any(n.startswith(f"prob_{k}_") for n in points))
+    sfc = {k for k in SURFACE_POINT_FIELDS if k in points} | set(prob)
+    return any(n.startswith("vvel_d") for n in points), sfc, prob
+
+
+def _member_state(run: datetime, fxx: int, points: set[str] | None = None):
     """Fetch one member: regridded ensemble-input fields. Returns (iso15, sfc15,
     prob_src) where iso/sfc fields are block-mean to 15 km and probability source
     fields (reflectivity/UH) are block-MAX."""
     # regrid isobaric to 15 km during the read so the native cube is never fully
     # held (keeps per-member memory ~hundreds of MB instead of ~1 GB).
-    iso15 = hrrr_store.isobaric_cube(run, fxx, regrid=grid.block_average)
-    sfc = hrrr_store.surface_fields_combined(run, fxx)  # one download+open, FIGS-normalized
+    vvel, keys, prob_keys = fields_to_fetch(points)
+    iso15 = hrrr_store.isobaric_cube(run, fxx, regrid=grid.block_average, vvel=vvel)
+    # one download+open, FIGS-normalized
+    sfc = hrrr_store.surface_fields_combined(run, fxx, keys=keys)
 
     sfc15 = {}
     det_sfc = ("psfc", "zsfc", "t2m", "td2m", "u10", "v10") + tuple(SURFACE_POINT_FIELDS)
@@ -63,7 +76,7 @@ def _member_state(run: datetime, fxx: int):
             sfc15[k] = grid.block_average(sfc[k]).astype(np.float32)
     # probability source fields use block-MAX (local maxima)
     prob_src = {}
-    for k in ("refc", "refd", "uh03", "uh25"):
+    for k in prob_keys:
         if _native(sfc.get(k)):
             prob_src[k] = grid.block_max(sfc[k]).astype(np.float32)
     del sfc  # free native surface fields promptly
@@ -90,9 +103,9 @@ def _probability_fields(prob_src_members: list[dict]) -> dict[str, np.ndarray]:
     return out
 
 
-def _member_prob_src(run: datetime, fxx: int) -> dict:
+def _member_prob_src(run: datetime, fxx: int, keys=hrrr_store.PROB_KEYS) -> dict:
     """Lagged-member contribution: ONLY the block-MAX reflectivity/UH fields."""
-    sfc = hrrr_store.surface_prob_fields(run, fxx)
+    sfc = hrrr_store.surface_prob_fields(run, fxx, keys)
     return {k: grid.block_max(v).astype(np.float32) for k, v in sfc.items() if _native(v)}
 
 
@@ -120,7 +133,7 @@ def main_member_iso_sfc(valid_time: datetime, max_members: int = ENSEMBLE_MAX_ME
 
 
 def assemble_inputs(valid_time: datetime, max_members: int = ENSEMBLE_MAX_MEMBERS,
-                    as_of: datetime | None = None) -> dict:
+                    as_of: datetime | None = None, points: set[str] | None = None) -> dict:
     """Build the input state for ``valid_time``.
 
     The **deterministic** state (isobaric + surface, → all the engineered
@@ -132,6 +145,9 @@ def assemble_inputs(valid_time: datetime, max_members: int = ENSEMBLE_MAX_MEMBER
     ``as_of`` (issuance time / primary run) caps which runs are available
     (real-time-faithful, mixing 18/48-h cycles, narrowing at far leads).
 
+    ``points`` (``assemble.point_fields`` of a model's features) skips HRRR fields the
+    model does not use, and the lagged members if it uses no reflectivity/UH.
+
     Returns ``iso`` (main-run isobaric cube), ``sfc`` (main-run surface fields),
     ``prob_fields`` (reflectivity/UH member-exceedance fractions across all
     members), and ``members``."""
@@ -141,13 +157,14 @@ def assemble_inputs(valid_time: datetime, max_members: int = ENSEMBLE_MAX_MEMBER
     main, lagged = members[0], members[1:]
 
     # main run: full deterministic state + its own reflectivity/UH
-    iso15, sfc15, prob_main = _member_state(main.run, main.fxx)
+    iso15, sfc15, prob_main = _member_state(main.run, main.fxx, points)
     prob_srcs = {main: prob_main}
+    prob_keys = fields_to_fetch(points)[2]
 
     # lagged members: probability fields only, fetched concurrently (small)
-    if lagged:
+    if lagged and prob_keys:
         def _fetch(mem):
-            return mem, _member_prob_src(mem.run, mem.fxx)
+            return mem, _member_prob_src(mem.run, mem.fxx, prob_keys)
 
         with ThreadPoolExecutor(max_workers=min(len(lagged), MEMBER_FETCH_WORKERS)) as ex:
             for fut in as_completed([ex.submit(_fetch, m) for m in lagged]):

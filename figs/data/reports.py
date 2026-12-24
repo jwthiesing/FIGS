@@ -26,6 +26,18 @@ _CATEGORY_MAP = {"tornado": "tor", "wind": "wind", "hail": "hail"}
 # (SVRGIS track / LSR report) within this radius; unmatched DAT events are dropped.
 DAT_ASSOC_MI = NEIGHBORHOOD_RADIUS_MI
 
+# IEM LSR typecodes accepted as wind reports: thunderstorm wind gusts only.
+WIND_TYPECODES = frozenset({"G"})
+
+# SPC post-survey tornado database (published each spring for the prior year).
+SVRGIS_LAST_YEAR = 2025
+SVRGIS_URL = f"https://www.spc.noaa.gov/wcm/data/1950-{SVRGIS_LAST_YEAR}_actual_tornadoes.csv"
+
+# Normalized per-day caches. They don't record the typecode, so a change to the
+# report rules needs a new directory: v2 = thunderstorm-gust-only wind (the older
+# CSVs directly under Data/reports mix in non-thunderstorm wind).
+DAY_CACHE = REPORTS_CACHE / "v2"
+
 # FIGS-normalized report columns. ``wind_mph`` carries the peak wind in MPH for the
 # PIB (peak-intensity) scale: native mph for wind reports, the DAT damage-wind for
 # DAT-sourced rows, NaN otherwise (tornado EF carries no mph — see labels/PIB).
@@ -55,6 +67,11 @@ def _reference_reports_module():
     # such reports arrive with magnitude NaN and are dropped in _normalize,
     # without falsely discarding genuine measured/estimated 60 mph reports.
     _rep.UNKNOWN_WIND_DEFAULT_MPH = float("nan")
+    # FIGS wind = measured/estimated THUNDERSTORM gusts only (IEM typecode "G",
+    # "TSTM WND GST"). The reference also accepts N (NON-TSTM WND GST), D (TSTM WND
+    # DMG, never has a speed) and W (WATERSPOUT/LANDSPOUT, not wind at all).
+    _rep.WIND_CODES = WIND_TYPECODES
+    _svrgis_module()          # point the reference's EF backfill at the same release
     return _rep
 
 
@@ -93,7 +110,8 @@ def _normalize(reports) -> pd.DataFrame:
 
 
 def _day_cache_path(day_utc: datetime) -> Path:
-    return REPORTS_CACHE / f"reports_{day_utc:%Y%m%d}.csv"
+    DAY_CACHE.mkdir(parents=True, exist_ok=True)
+    return DAY_CACHE / f"reports_{day_utc:%Y%m%d}.csv"
 
 
 # A day's reports keep arriving while it's in progress and finalize over the
@@ -148,7 +166,10 @@ def reports_for_day(day_utc: datetime, *, refresh: bool = False) -> pd.DataFrame
         for dd in (day0, day0 + timedelta(days=1)):
             try:
                 p = cache_path(dd)
-                if p.exists():
+                raw_final = dd + timedelta(days=1) + REPORTS_REFRESH_GRACE
+                # keep a raw copy that was itself downloaded after its day finalized
+                if p.exists() and (refresh or datetime.fromtimestamp(
+                        os.path.getmtime(p), timezone.utc) < raw_final):
                     p.unlink()
             except Exception:  # noqa: BLE001 - best-effort cache invalidation
                 pass
@@ -166,6 +187,10 @@ def _svrgis_module():
         sys.path.insert(0, str(ref))
     from radar_warning_game.data import spc_svrgis  # type: ignore
 
+    # Use the newest SPC release (the reference pins 1950-2023); the cache key must
+    # change with it or the old file would keep being served.
+    spc_svrgis.SVRGIS_URL = SVRGIS_URL
+    spc_svrgis._CACHE_KEY = f"svrgis_tornadoes_1950_{SVRGIS_LAST_YEAR}"
     return spc_svrgis
 
 
@@ -179,7 +204,7 @@ def svrgis_tracks_in_window(center: datetime, half_minutes: float) -> pd.DataFra
     full start→end damage path and post-survey EF (``-1`` if unrated). Tornadoes
     with no recorded end point (``elat``/``elon`` == 0) get end := start.
 
-    SVRGIS covers 1950–2023 (≈6-month lag), so tracks are available for the
+    SVRGIS covers 1950–2025 (≈6-month lag), so tracks are available for the
     HRRRv4 training span; recent events fall back to point reports.
     """
     if center.tzinfo is None:

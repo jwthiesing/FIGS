@@ -78,7 +78,7 @@ MAP_EXTENT = [-120, -74, 23, 50]
 
 # Module-level run context — set automatically by predict_or_load / predict_forecast
 # so every plot function can annotate "init … f##–##" without caller changes.
-_RUN_CONTEXT: dict = {}   # keys: "run" (datetime), "fxx_list" (list[int])
+_RUN_CONTEXT: dict = {}   # keys: "run" (datetime), "fxx_list" (list[int]), "model" (str)
 
 
 def set_extent(extent) -> None:
@@ -95,6 +95,12 @@ def set_run_context(run, fxx_list) -> None:
     _RUN_CONTEXT["fxx_list"] = sorted(int(f) for f in fxx_list)
 
 
+def set_model_label(label: str) -> None:
+    """Name to show on figures whose title does not already include it (e.g.
+    ``FIGS-Light``); empty for none."""
+    _RUN_CONTEXT["model"] = label
+
+
 def _run_tag(fxx=None) -> str:
     """Build the run-context tag string, or '' if no context is set."""
     run = _RUN_CONTEXT.get("run")
@@ -107,12 +113,13 @@ def _run_tag(fxx=None) -> str:
         fxx_part = f"f{min(fxx_list):02d}–{max(fxx_list):02d}"
     else:
         fxx_part = ""
-    return f"init {run:%Y-%m-%d %HZ}  {fxx_part}".strip()
+    return "  ".join(t for t in (f"init {run:%Y-%m-%d %HZ}", fxx_part) if t)
 
 
 def _with_run(title: str, fxx=None) -> str:
     """Append 'init … f##' as a second title line, or return title unchanged."""
-    tag = _run_tag(fxx)
+    name = _RUN_CONTEXT.get("model") or ""
+    tag = "  ".join(t for t in ("" if name in title else name, _run_tag(fxx)) if t)
     return f"{title}\n{tag}" if tag else title
 
 

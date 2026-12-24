@@ -26,14 +26,15 @@ def _fine_winds(prof: Profiles) -> tuple[np.ndarray, np.ndarray]:
     return interp_to_heights(prof, FINE_HEIGHTS)
 
 
-def storm_relative(prof: Profiles, motion: tuple[np.ndarray, np.ndarray]) -> dict[str, np.ndarray]:
+def storm_relative(prof: Profiles, motion: tuple[np.ndarray, np.ndarray],
+                   winds=None) -> dict[str, np.ndarray]:
     """Per-layer SR parameters for a single motion vector.
 
     Returns a flat dict keyed ``<layer>_<param>`` where param ∈
     {srh, swv, srw_u, srw_v, srw_spd}.
     """
     cu, cv = motion
-    u, v = _fine_winds(prof)                    # (H, ny, nx)
+    u, v = winds if winds is not None else _fine_winds(prof)    # (H, ny, nx)
     H = u.shape[0]
     z = FINE_HEIGHTS
 
@@ -83,7 +84,8 @@ def all_storm_relative(
 ) -> dict[str, np.ndarray]:
     """SR parameters for every motion, keyed ``<motion>_<layer>_<param>``."""
     out: dict[str, np.ndarray] = {}
+    winds = _fine_winds(prof) if motions else None               # same for every motion
     for mname, mvec in motions.items():
-        for k, val in storm_relative(prof, mvec).items():
+        for k, val in storm_relative(prof, mvec, winds).items():
             out[f"{mname}_{k}"] = val
     return out

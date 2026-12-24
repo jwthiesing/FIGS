@@ -49,9 +49,18 @@ def training_pairs(start: datetime, end: datetime, fxx_per_band=DEFAULT_FXX_PER_
 def cmd_build_data(args):
     from .data.dataset import build_dataset_for_runs
 
-    start, end = _parse_dt(args.start), _parse_dt(args.end)
     fxx_bands = tuple(int(x) for x in args.bands.split(",")) if args.bands else DEFAULT_FXX_PER_BAND
-    pairs, valid_hours = training_pairs(start, end, fxx_bands, min_reports=args.min_reports)
+    if args.hours_file:                    # explicit valid hours instead of a date range
+        import pandas as pd
+
+        vt = pd.to_datetime(pd.read_csv(args.hours_file)["valid_time"], utc=True)
+        valid_hours = sorted(t.to_pydatetime() for t in vt)
+        pairs = [(v - timedelta(hours=f), f) for v in valid_hours for f in fxx_bands]
+    elif args.start and args.end:
+        pairs, valid_hours = training_pairs(_parse_dt(args.start), _parse_dt(args.end), fxx_bands,
+                                            min_reports=args.min_reports)
+    else:
+        raise SystemExit("build-data needs --start and --end, or --hours-file")
     print(f"{len(valid_hours)} severe valid hours -> {len(pairs)} (run,fxx) samples")
     build_dataset_for_runs(pairs, args.out, max_members=args.members,
                            temporal=args.temporal, neg_keep=args.neg_keep,
@@ -67,8 +76,27 @@ def cmd_augment_data(args):
     print(f"augmented dataset: {target}")
 
 
+def cmd_relabel_data(args):
+    from .data.dataset import relabel_dataset
+
+    print("relabeled dataset:", relabel_dataset(args.parquet, args.out, workers=args.workers))
+
+
+def cmd_select_features(args):
+    import json
+    from pathlib import Path
+
+    from .model.train import select_features
+
+    keep = select_features(args.parquet, args.n, max_rows_per_band=args.max_rows_per_band,
+                           out_csv=str(Path(args.out).with_suffix(".csv")))
+    Path(args.out).write_text(json.dumps(keep))
+    print(f"kept {len(keep)} features -> {args.out}")
+
+
 def cmd_train(args):
     import json
+    from pathlib import Path
 
     from .model.train import train_all
 
@@ -76,12 +104,34 @@ def cmd_train(args):
     extra = {k: v for k, v in (
         ("num_leaves", args.num_leaves),
         ("min_child_weight", args.min_child_weight),
+        ("max_delta_step", args.max_delta_step),
         ("min_child_samples", args.min_child_samples),
         ("colsample_bytree", args.colsample),
         ("subsample", args.subsample),
         ("reg_lambda", args.reg_lambda),
         ("max_bin", args.max_bin),
     ) if v is not None}
+    if args.features:
+        extra["features"] = json.loads(Path(args.features).read_text())
+    if args.stream:
+        from .model.train import train_streamed
+
+        if args.backend != "lightgbm" or args.no_band:
+            raise SystemExit("--stream needs --backend lightgbm and lead bands")
+        metrics = train_streamed(args.parquet, out_dir=args.models,
+                                 max_rows_per_band=args.max_rows_per_band,
+                                 calibrator=args.calibrator, n_bags=args.bags,
+                                 hour_weights=args.hour_weights, resume=args.resume,
+                                 calib_skip_hours=args.calib_skip_hours, us_only=args.us_only,
+                                 n_estimators=args.trees, max_depth=args.depth,
+                                 learning_rate=args.lr, **extra)
+        print(json.dumps(metrics, indent=2, default=str), flush=True)
+        # Everything is saved. A normal exit can hang forever in Arrow's thread pool
+        # shutdown after LightGBM has run, so leave without library teardown.
+        import os
+        os._exit(0)
+    if args.hour_weights or args.resume or args.calib_skip_hours or args.us_only:
+        raise SystemExit("--hour-weights, --calib-skip-hours, --us-only and --resume need --stream")
     metrics = train_all(args.parquet, out_dir=args.models, band=not args.no_band,
                         max_rows_per_band=args.max_rows_per_band, val_rows=args.val_rows,
                         backend=args.backend, calibrator=args.calibrator, n_bags=args.bags,
@@ -112,8 +162,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("build-data", help="build training matrix from severe-report hours")
-    b.add_argument("--start", required=True)
-    b.add_argument("--end", required=True)
+    b.add_argument("--start", default=None)
+    b.add_argument("--end", default=None)
+    b.add_argument("--hours-file", default=None,
+                   help="CSV with a valid_time column: build exactly these valid hours "
+                        "(instead of --start/--end/--min-reports)")
     b.add_argument("--out", default=None)
     b.add_argument("--members", type=int, default=6)
     b.add_argument("--bands", default=None,
@@ -147,13 +200,42 @@ def build_parser() -> argparse.ArgumentParser:
                    help="(valid_time,fxx) samples assembled concurrently in separate processes")
     a.set_defaults(func=cmd_augment_data)
 
+    rl = sub.add_parser("relabel-data",
+                        help="copy a dataset with labels recomputed from the current report "
+                             "rules (features untouched, no GRIB needed)")
+    rl.add_argument("--parquet", required=True)
+    rl.add_argument("--out", required=True, help="new dataset path (must differ from --parquet)")
+    rl.add_argument("--workers", type=int, default=4)
+    rl.set_defaults(func=cmd_relabel_data)
+
+    sf = sub.add_parser("select-features",
+                        help="rank features with pilot models (train split) and write the top N")
+    sf.add_argument("--parquet", required=True)
+    sf.add_argument("--n", type=int, default=1500)
+    sf.add_argument("--out", required=True, help="JSON list to write (full ranking goes to .csv)")
+    sf.add_argument("--max-rows-per-band", type=int, default=400_000)
+    sf.set_defaults(func=cmd_select_features)
+
     t = sub.add_parser("train", help="train models from a parquet matrix")
     t.add_argument("--parquet", required=True)
     t.add_argument("--models", default=None)
+    t.add_argument("--features", default=None,
+                   help="JSON feature list from select-features (default: every dataset feature)")
     t.add_argument("--no-band", action="store_true")
+    t.add_argument("--stream", action="store_true",
+                   help="lightgbm only: bin the data part by part instead of loading it raw, so "
+                        "few bags can use every negative; calibrates on all validation rows")
+    t.add_argument("--hour-weights", default=None,
+                   help="with --stream: CSV (valid_time, hour_weight) for hours built as a sample")
+    t.add_argument("--calib-skip-hours", default=None,
+                   help="with --stream: CSV (valid_time) of hours to leave out of calibration")
+    t.add_argument("--us-only", action="store_true",
+                   help="with --stream: train and calibrate on US cells only (reports cover nothing else)")
+    t.add_argument("--resume", action="store_true",
+                   help="with --stream: keep models already in --models and train the rest")
     t.add_argument("--max-rows-per-band", type=int, default=None,
                    help="cap a band's TRAIN rows at read time (bounds RAM; not just a post-load subsample)")
-    t.add_argument("--bags", type=int, default=1,
+    t.add_argument("--bags", type=int, default=3,
                    help="bagging: train N hazard models per band, each on ALL positives + a disjoint "
                         "1/N fold of negatives, averaged at predict (coverage past the RAM cap + smoothing). "
                         "1 = off. Each bag still obeys --max-rows-per-band")
@@ -165,6 +247,9 @@ def build_parser() -> argparse.ArgumentParser:
     # regularization knobs (None -> wrapper default); the real overfit levers
     t.add_argument("--num-leaves", type=int, default=None,
                    help="leaves per tree (default 2**depth, the aggressive ceiling); set lower to regularize")
+    t.add_argument("--max-delta-step", type=float, default=None,
+                   help="LightGBM hazard models: cap on each leaf's step before the learning "
+                        "rate (default 1; 0 = no cap). Stops rare-event models from overshooting")
     t.add_argument("--min-child-weight", type=float, default=None,
                    help="min sum-hessian per leaf (default 1.0 is too low for weighted rare classes; try 10-50)")
     t.add_argument("--min-child-samples", type=int, default=None,

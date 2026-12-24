@@ -13,6 +13,8 @@ ensemble layer; temporal (t-1, t, t+1) stacking is done by the dataset builder.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from ..config import (
@@ -32,6 +34,25 @@ from . import (
     sr_params,
     thermo,
 )
+
+
+_SPATIAL_NAME = re.compile(r"^(.+)_mean(?:25|50|100)(?:_|$)")
+
+
+def point_fields(needed) -> set[str] | None:
+    """The 2-D fields a feature list draws on: each name without its ``_mean{r}`` and
+    gradient suffix. This decides which calculations and HRRR fields can be skipped.
+    None (= everything) stays None."""
+    if needed is None:
+        return None
+    return {m.group(1) if (m := _SPATIAL_NAME.match(n)) else n for n in needed}
+
+
+def optional_input(field: str) -> bool:
+    """True for a field that can be missing because its source data was (an HRRR field
+    absent from a run, or terrain), rather than because the code cannot make it."""
+    return field in SURFACE_POINT_FIELDS or field in STATIC_FIELDS or field.startswith(
+        ("prob_", "vvel_d"))
 
 
 def _static_terrain_features() -> dict[str, np.ndarray]:
@@ -113,16 +134,26 @@ def _tmp_dpt_spatial_names() -> list[str]:
 
 def compute_features(iso: dict, sfc: dict,
                      prob_fields: dict[str, np.ndarray] | None = None,
-                     valid_time=None) -> dict[str, np.ndarray]:
+                     valid_time=None,
+                     needed: set[str] | None = None) -> dict[str, np.ndarray]:
     """Full single-hour feature dict (each value (ny, nx)).
+
+    ``needed`` (the feature names a pruned model uses) skips the calculations nothing in
+    it depends on: the spatial means/gradients, each CAPE/DCAPE parcel, and the
+    storm-relative winds and hodographs of each storm motion. Everything else is
+    dropped from the result; the values that remain are identical to a full build.
 
     ``prob_fields`` are the ensemble member-exceedance probability fields
     (REFC/REFD/UH); when given they are merged in AND given the full tier-1
     spatial treatment (means + all-motion gradients) — they're non-motion
     scalar probabilities, so smoothed neighborhood/gradient versions help just
     like the environmental scalars."""
+    points = point_fields(needed)
     prof = profiles.build_profiles(iso, sfc)
     mvecs = motions.all_motions(prof)
+    # motions whose own-frame fields ("<motion>_<layer>_srh", "<motion>_u500") are used
+    own = {m: v for m, v in mvecs.items()
+           if points is None or any(n.startswith(f"{m}_") for n in points)}
 
     feats: dict[str, np.ndarray] = {}
 
@@ -133,15 +164,15 @@ def compute_features(iso: dict, sfc: dict,
         feats[f"motion_{mname}_spd"] = np.sqrt(mu**2 + mv**2)
 
     # thermodynamics
-    thermo_f = thermo.all_thermo(prof)
+    thermo_f = thermo.all_thermo(prof, points)
     feats.update(thermo_f)
 
     # storm-relative params (all motions x layers)
-    sr_f = sr_params.all_storm_relative(prof, mvecs)
+    sr_f = sr_params.all_storm_relative(prof, own)
     feats.update(sr_f)
 
     # rotated hodographs (all motions x heights)
-    feats.update(hodograph.all_rotated_hodographs(prof, mvecs))
+    feats.update(hodograph.all_rotated_hodographs(prof, own))
 
     # kinematic fields
     kin_f = kinematics.all_kinematics(_level_winds(prof))
@@ -211,7 +242,7 @@ def compute_features(iso: dict, sfc: dict,
                    + lapse.lapse_feature_names() + boundaries.boundary_feature_names()
                    + prob_names + terrain_names)
     base_fields = {name: feats[name] for name in tier1_names if name in feats}
-    feats.update(spatial.spatial_features(base_fields, mvecs))
+    feats.update(spatial.spatial_features(base_fields, mvecs, needed=needed))
 
     # Tier 2: motion-relative fields -> means + gradients in OWN frame only
     # (a cross-frame gradient of an already-rotated quantity is meaningless).
@@ -238,8 +269,10 @@ def compute_features(iso: dict, sfc: dict,
     for mname, mvec in mvecs.items():
         group = {k: feats[k] for k in tier2_keys if _tier2_match(k, mname)}
         if group:
-            tier2_spatial.update(spatial.spatial_features(group, {mname: mvec}))
+            tier2_spatial.update(spatial.spatial_features(group, {mname: mvec}, needed=needed))
     feats.update(tier2_spatial)
+    if needed is not None:
+        feats = {k: v for k, v in feats.items() if k in needed}
 
     return feats
 

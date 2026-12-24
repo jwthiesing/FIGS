@@ -101,5 +101,6 @@ def write_predictions(predictions: dict, run, out_path: str | Path | None = None
 
     out_path = str(out_path) if out_path else str(predictions_path(run, fxx=fxxs))
     encoding = {v: {"zlib": True, "complevel": 4} for v in ds.data_vars}
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     ds.to_netcdf(out_path, encoding=encoding)
     return out_path

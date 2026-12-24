@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import HAZARDS, LEAD_BANDS, MODELS
-from ..data.dataset import dataset_feature_columns, read_split
+from ..data.dataset import dataset_feature_columns, iter_features, read_split, scan_rows
 from .calibrate import Calibrator
 from .wrapper import GBDTModel
 
@@ -48,10 +48,274 @@ def _clear_mlx_cache():
         pass
 
 
+def select_features(parquet_path: str, n_features: int, *, max_rows_per_band: int = 400_000,
+                    n_trees: int = 200, seed: int = 0, out_csv=None) -> list[str]:
+    """Rank all dataset features and return the top ``n_features`` (sorted).
+
+    Fits a lighter pilot LightGBM model for every hazard, conditional-intensity and
+    PIB target in every lead band (TRAIN split only, so validation/test stay clean),
+    normalizes each model's gain to sum to 1, and averages: hazards get half of the
+    total weight, intensity and PIB a quarter each."""
+    import lightgbm as lgb
+
+    feats = dataset_feature_columns(parquet_path)
+    score = {k: np.zeros(len(feats)) for k in ("hazard", "intensity", "pib")}
+    count = dict.fromkeys(score, 0)
+    aux = [c for h in HAZARDS for c in (h, f"{h}_bin", f"{h}_pib")] + ["weight"]
+    from ..data.dataset import read_dataset
+
+    present = set(read_dataset(parquet_path, columns=["fxx"])["fxx"].unique())
+    for bi, b in enumerate(LEAD_BANDS):
+        if not any(b.fmin <= f <= b.fmax for f in present):
+            continue
+        X, a = read_split(parquet_path, feature_cols=feats, aux_cols=aux, split="train",
+                          filters=[("fxx", ">=", b.fmin), ("fxx", "<=", b.fmax)],
+                          cap=max_rows_per_band, bag=bi % 3, n_bags=3,
+                          positive_cols=list(HAZARDS), seed=seed + bi)
+        w = a["weight"].to_numpy(np.float32).copy()
+        w[~(a[list(HAZARDS)].to_numpy() > 0).any(axis=1)] *= 3   # one of 3 negative folds
+        for h in HAZARDS:
+            pos = a[h].to_numpy() == 1
+            for kind, y, rows in (("hazard", a[h].to_numpy(), slice(None)),
+                                  ("intensity", a[f"{h}_bin"].to_numpy(), None),
+                                  ("pib", a[f"{h}_pib"].to_numpy(), None)):
+                if rows is None:
+                    rows = np.where(pos & (y >= 0))[0]
+                    if len(rows) < 50:
+                        continue
+                yy = y[rows]
+                if len(np.unique(yy)) < 2:
+                    continue
+                m = lgb.LGBMClassifier(
+                    n_estimators=n_trees if kind == "hazard" else n_trees // 2,
+                    learning_rate=0.08, num_leaves=48, max_depth=6, colsample_bytree=0.3,
+                    subsample=0.7, subsample_freq=1, reg_lambda=5.0, min_child_samples=100,
+                    min_child_weight=5.0 if kind == "hazard" else 1e-3, max_bin=63,
+                    max_delta_step=1.0 if kind == "hazard" else 0.0,
+                    force_col_wise=True, verbose=-1, random_state=seed)
+                m.fit(X[rows], yy, sample_weight=w[rows])
+                g = m.booster_.feature_importance("gain").astype(float)
+                if g.sum() > 0:
+                    score[kind] += g / g.sum()
+                    count[kind] += 1
+                print(f"  [select] {b.name} {h} {kind}: {len(yy):,} rows", flush=True)
+        del X, a
+    parts = {k: score[k] / max(count[k], 1) for k in score}
+    total = 0.5 * parts["hazard"] + 0.25 * parts["intensity"] + 0.25 * parts["pib"]
+    rank = pd.DataFrame({"feature": feats, "score": total, **parts}).sort_values(
+        "score", ascending=False)
+    if out_csv:
+        rank.to_csv(out_csv, index=False)
+    return sorted(rank["feature"].head(n_features))
+
+
+def bag_rows(rows: pd.DataFrame, n_bags: int, *, cap=None, seed: int = 0) -> list[pd.DataFrame]:
+    """Split a band's TRAIN rows (from ``scan_rows``) into bags: every bag has all
+    positive rows and its own 1/n_bags of the negatives, drawn from every hour.
+    ``cap`` (rows per bag) thins only negatives, at random. Negative weights are
+    raised by the inverse of the kept share, so each bag stays unbiased."""
+    pos = (rows[list(HAZARDS)].to_numpy() > 0).any(axis=1)
+    n_neg = int((~pos).sum())
+    share = 1.0 / n_bags
+    if cap is not None:
+        if cap <= pos.sum():
+            raise ValueError(f"cap {cap:,} is below the {pos.sum():,} positive rows")
+        share = min(share, (cap - pos.sum()) / max(n_neg, 1))
+    u = np.random.default_rng(seed).random(len(rows))
+    out = []
+    for k in range(n_bags):
+        neg = ~pos & (u >= k * share) & (u < (k + 1) * share)
+        b = rows[pos | neg].copy()
+        w = b["weight"].to_numpy(np.float32, copy=True)
+        w[neg[pos | neg]] /= share
+        b["weight"] = w
+        out.append(b)
+    return out
+
+
+def _binned(parquet_path, rows, feats, params, reference, threads):
+    """LightGBM Dataset of ``rows`` binned part by part (1 byte per value, against 4
+    for the raw matrix plus LightGBM's own copies)."""
+    import lightgbm as lgb
+
+    blocks = iter_features(parquet_path, rows, feats, threads=threads)
+
+    class Part(lgb.Sequence):
+        batch_size = 1 << 30                       # one slice = the whole part
+
+        def __init__(self, n):
+            self.n = n
+
+        def __len__(self):
+            return self.n
+
+        def __getitem__(self, idx):                # LightGBM reads the parts in order
+            X = next(blocks)
+            if not (isinstance(idx, slice) and idx.start == 0 and idx.stop == self.n == len(X)):
+                raise RuntimeError("LightGBM read the parts out of order")
+            return X
+
+    sizes = rows.groupby("part", sort=True).size()
+    return lgb.Dataset([Part(int(n)) for n in sizes], reference=reference, params=params,
+                       weight=rows["weight"].to_numpy(np.float32)).construct()
+
+
+def train_streamed(parquet_path: str, out_dir: str | None = None, *,
+                   max_rows_per_band: int | None = None, calibrator: str = "logistic",
+                   n_bags: int = 3, features: list[str] | None = None, hour_weights=None,
+                   calib_skip_hours=None, us_only: bool = False, resume: bool = False,
+                   threads: int = 8, bin_sample: int = 200_000,
+                   seed: int = 0, **hp) -> dict:
+    """Train every lead band with LightGBM without holding a raw feature matrix, so
+    a few bags can cover ALL negatives. Same model files as ``train_all``.
+
+    Per band: (1) read the positives plus a sample of rows; the sample sets the bin
+    edges, the positives train the intensity and PIB models; (2) per bag, stream its
+    rows into a binned Dataset shared by the three hazard fits; (3) stream every
+    validation row through all bags, then score and calibrate the bag mean.
+    ``calib_skip_hours`` (CSV with valid_time) leaves those hours out of validation
+    and calibration. ``us_only`` trains and calibrates on US cells only: storm reports
+    cover nothing else, so other cells are not real non-events. ``resume`` keeps model files that already exist in ``out_dir``
+    (calibrators are always refit)."""
+    import time
+
+    import lightgbm as lgb
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    all_feats = dataset_feature_columns(parquet_path)
+    feats = list(features) if features is not None else all_feats
+    missing = sorted(set(feats) - set(all_feats))
+    if missing:
+        raise ValueError(f"{len(missing)} requested features not in dataset: {missing[:5]}")
+    out_dir = Path(out_dir) if out_dir else MODELS
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cols_file = out_dir / "feature_cols.json"
+    if resume and cols_file.exists() and json.loads(cols_file.read_text()) != feats:
+        raise ValueError(f"cannot resume: {cols_file} has a different feature list")
+    if not resume and any(out_dir.glob("*.pkl")):
+        raise ValueError(f"{out_dir} already holds models; use resume or an empty folder")
+    cols_file.write_text(json.dumps(feats))
+
+    t0 = time.time()
+
+    def log(msg):
+        print(f"[{_fmt(time.time() - t0)}] {msg}", flush=True)
+
+    def new_model(task):
+        return GBDTModel(task=task, backend="lightgbm", **hp)
+
+    def save(model, path):                         # never leave a half-written model
+        tmp = path.with_suffix(".tmp")
+        model.save(tmp)
+        tmp.replace(path)
+
+    params = new_model("binary").lgb_train_params()
+    aux = [f"{h}{s}" for h in HAZARDS for s in ("", "_bin", "_pib")]
+    if us_only:
+        from ..data import grid
+
+        us = grid.us_mask()
+        aux += ["iy", "ix"]
+    metrics: dict = {}
+    for b in LEAD_BANDS:
+        rows = scan_rows(parquet_path, aux_cols=aux, fmin=b.fmin, fmax=b.fmax,
+                         hour_weights=hour_weights, threads=threads)
+        if us_only:
+            rows = rows[us[rows["iy"].to_numpy(), rows["ix"].to_numpy()]].reset_index(drop=True)
+        train = rows[rows["split"] == "train"]
+        val = rows[rows["split"] == "validation"]
+        if not len(train):
+            continue
+        if calib_skip_hours is not None:
+            skip = pd.to_datetime(pd.read_csv(calib_skip_hours)["valid_time"], utc=True)
+            val = val[~pd.to_datetime(val["valid_time"], utc=True).isin(skip)]
+        bags = bag_rows(train, n_bags, cap=max_rows_per_band, seed=seed)
+        log(f"{b.name}: {len(train):,} train rows, {[len(x) for x in bags]} per bag; "
+            f"{len(val):,} validation rows; {len(feats)} features")
+
+        path = {(h, k): out_dir / f"hazard_{h}_{b.name}{f'_bag{k}' if n_bags > 1 else ''}.pkl"
+                for h in HAZARDS for k in range(n_bags)}
+        dist = {(kind, h): out_dir / f"{kind}_{h}_{b.name}.pkl"
+                for kind in ("intensity", "pib") for h in HAZARDS}
+        todo_dist = {key: p for key, p in dist.items() if not (resume and p.exists())}
+        todo_bags = [k for k in range(n_bags)
+                     if not (resume and all(path[h, k].exists() for h in HAZARDS))]
+
+        # --- (1) bin edges + intensity / PIB models ---
+        ref = None
+        if todo_dist or todo_bags:
+            pos = (train[list(HAZARDS)].to_numpy() > 0).any(axis=1)
+            pick = np.random.default_rng(seed + 1).choice(
+                bags[0].index, min(bin_sample, len(bags[0])), replace=False)
+            in_sample = train.index.isin(pick)
+            sub = train[pos | in_sample] if todo_dist else train[in_sample]
+            X = np.empty((len(sub), len(feats)), np.float32)
+            off = 0
+            for block in iter_features(parquet_path, sub, feats, threads=threads):
+                X[off:off + len(block)] = block
+                off += len(block)
+            ref = lgb.Dataset(X[sub.index.isin(pick)], params=params).construct()
+            log(f"{b.name}: bin edges from {len(pick):,} rows")
+            for (kind, h), p in todo_dist.items():
+                y = sub[f"{h}_{'bin' if kind == 'intensity' else 'pib'}"].to_numpy()
+                idx = np.where((sub[h].to_numpy() == 1) & (y >= 0))[0]
+                if idx.size >= 50 and np.unique(y[idx]).size >= 2:
+                    m = new_model("multiclass")
+                    m.fit(X[idx], y[idx], sample_weight=sub["weight"].to_numpy()[idx])
+                    save(m, p)
+                    log(f"{b.name}: {kind} {h} ({idx.size:,} rows)")
+            del X, sub
+
+        # --- (2) hazard bags ---
+        for k in todo_bags:
+            dset = _binned(parquet_path, bags[k], feats, params, ref, threads)
+            log(f"{b.name}: bag {k} loaded ({len(bags[k]):,} rows)")
+            for h in HAZARDS:
+                save(new_model("binary").fit_dataset(dset, bags[k][h].to_numpy()), path[h, k])
+                log(f"{b.name}: bag {k} {h} trained")
+            del dset
+        del ref
+
+        # --- (3) validation: score + calibrate the bag mean ---
+        models = {key: GBDTModel.load(p) for key, p in path.items()}
+        pva = {h: np.zeros(len(val)) for h in HAZARDS}
+        off, buf = 0, []
+
+        def flush():
+            nonlocal off, buf
+            if buf:
+                X = np.concatenate(buf)
+                for (h, _), m in models.items():
+                    pva[h][off:off + len(X)] += m.predict_pos(X) / n_bags
+                off, buf = off + len(X), []
+
+        for block in iter_features(parquet_path, val, feats, threads=threads):
+            buf.append(block)
+            if sum(map(len, buf)) >= 50_000:
+                flush()
+        flush()
+        assert off == len(val)
+        w = val["weight"].to_numpy(np.float64)
+        for h in HAZARDS:
+            y = val[h].to_numpy()
+            if len(np.unique(y)) < 2:
+                continue
+            save(Calibrator(method=calibrator).fit(pva[h], y, sample_weight=w),
+                 out_dir / f"calib_{h}_{b.name}.pkl")
+            metrics[f"p_{h}_{b.name}"] = {
+                "auc": float(roc_auc_score(y, pva[h], sample_weight=w)),
+                "auprc": float(average_precision_score(y, pva[h], sample_weight=w)),
+                "n": len(y), "pos": int(y.sum()), "bags": n_bags}
+            log(f"{b.name}: {h} calibrated, {metrics[f'p_{h}_{b.name}']}")
+        (out_dir / "train_metrics.json").write_text(json.dumps(metrics, indent=2))
+    return metrics
+
+
 def train_all(parquet_path: str, out_dir: str | None = None, *,
               band: bool = True, calibrate: bool = True, max_rows_per_band: int | None = None,
               val_rows: int | None = 1_000_000, backend: str = "mlx",
-              calibrator: str = "logistic", n_bags: int = 1, **hp) -> dict:
+              calibrator: str = "logistic", n_bags: int = 3,
+              features: list[str] | None = None, **hp) -> dict:
     """Train all model groups (per lead band when banding) + calibrators, **streaming
     one lead band at a time** from the parquet so the full dataset never has to fit
     in memory. ``max_rows_per_band`` caps a band's (per-bag) train rows.
@@ -65,6 +329,11 @@ def train_all(parquet_path: str, out_dir: str | None = None, *,
     import time
 
     feats = dataset_feature_columns(parquet_path)
+    if features is not None:                       # pruned set (see select_features)
+        missing = sorted(set(features) - set(feats))
+        if missing:
+            raise ValueError(f"{len(missing)} requested features not in dataset: {missing[:5]}")
+        feats = list(features)
     out_dir = Path(out_dir) if out_dir else MODELS
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "feature_cols.json").write_text(json.dumps(feats))

@@ -195,11 +195,11 @@ def _interp_per_cell_logp(src_p, field, target_p):
     return out.reshape(P, ny, nx)
 
 
-def surface_based(prof: Profiles) -> dict[str, np.ndarray]:
+def surface_based(prof: Profiles, env=None) -> dict[str, np.ndarray]:
     """Surface-based CAPE/CIN: full (to the EL) plus the partial CAPE/CIN within
     the lowest 90 / 180 mb above ground."""
     p_levels = _dense_grid(prof.pres[0])
-    Tenv, Tdenv = _env_on_grid(prof, p_levels)
+    Tenv, Tdenv = env if env is not None else _env_on_grid(prof, p_levels)
     psfc = prof.pres[0]
     T0 = prof.tmp[0]
     Td0 = np.minimum(prof.dpt[0], T0)
@@ -213,11 +213,11 @@ def surface_based(prof: Profiles) -> dict[str, np.ndarray]:
     return out
 
 
-def mixed_layer(prof: Profiles, ml_depth: float = ML_DEPTH) -> dict[str, np.ndarray]:
+def mixed_layer(prof: Profiles, ml_depth: float = ML_DEPTH, env=None) -> dict[str, np.ndarray]:
     """Mixed-layer CAPE/CIN using a standard ``ml_depth`` (mb) mixed parcel: full
     (to the EL) plus the partial CAPE/CIN within the lowest 90 / 180 mb."""
     p_levels = _dense_grid(prof.pres[0])
-    Tenv, Tdenv = _env_on_grid(prof, p_levels)
+    Tenv, Tdenv = env if env is not None else _env_on_grid(prof, p_levels)
     psfc = prof.pres[0]
     # average potential temperature and mixing ratio over the standard mixed layer
     in_layer = (p_levels[:, None, None] <= psfc[None]) & (
@@ -261,11 +261,11 @@ def wetbulb_from_thetae(thetae_target: np.ndarray, p: np.ndarray) -> np.ndarray:
     return 0.5 * (lo + hi)
 
 
-def dcape(prof: Profiles) -> dict[str, np.ndarray]:
+def dcape(prof: Profiles, env=None) -> dict[str, np.ndarray]:
     """Downdraft CAPE (J/kg): saturated descent from the minimum-θe level
     (searched between the surface and ~400 mb above it) to the surface."""
     p_levels = _dense_grid(prof.pres[0])
-    Tenv, Tdenv = _env_on_grid(prof, p_levels)
+    Tenv, Tdenv = env if env is not None else _env_on_grid(prof, p_levels)
     psfc = prof.pres[0]
     # equivalent potential temperature (approx, Bolton) on the dense grid
     e = sat_vapor_pressure(Tdenv)
@@ -318,11 +318,19 @@ def dcape(prof: Profiles) -> dict[str, np.ndarray]:
     return {"dcape": dcape_val}
 
 
-def all_thermo(prof: Profiles) -> dict[str, np.ndarray]:
+def all_thermo(prof: Profiles, points: set[str] | None = None) -> dict[str, np.ndarray]:
     """All thermodynamic features: surface-based and standard mixed-layer CAPE/CIN
-    (full + lowest-90/180 mb partial), and DCAPE."""
+    (full + lowest-90/180 mb partial), and DCAPE. ``points`` (field names in use) skips
+    each of the three parcels that no field in it comes from."""
+    parcels = {"sb": surface_based,   # sbcape/sbcin + sb{cape,cin}_0_{90,180}
+               "ml": mixed_layer,     # mlcape/mlcin + ml{cape,cin}_0_{90,180}
+               "dcape": dcape}
+    if points is not None:
+        parcels = {k: f for k, f in parcels.items() if any(
+            n.startswith((f"{k}cape", f"{k}cin") if k != "dcape" else k) for n in points)}
     out: dict[str, np.ndarray] = {}
-    out.update(surface_based(prof))   # sbcape/sbcin + sb{cape,cin}_0_{90,180}
-    out.update(mixed_layer(prof))     # mlcape/mlcin + ml{cape,cin}_0_{90,180}
-    out.update(dcape(prof))
+    if parcels:
+        env = _env_on_grid(prof, _dense_grid(prof.pres[0]))      # shared by all three
+        for f in parcels.values():
+            out.update(f(prof, env=env))
     return out

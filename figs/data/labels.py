@@ -99,11 +99,8 @@ def build_labels(valid_time: datetime) -> dict[str, np.ndarray]:
     off = grid.stencil(NEIGHBORHOOD_RADIUS_MI)  # (K, 2) dy, dx offsets
 
     df = reports.reports_in_window(valid_time, NEIGHBORHOOD_TIME_MIN)
-    # DAT straight-line wind damage points (windspeed mph), timed by the nearest
-    # same-day wind LSR — backfills wind presence + PIB magnitude.
-    dat_wind = reports.dat_wind_reports_in_window(valid_time, NEIGHBORHOOD_TIME_MIN)
-    if not dat_wind.empty:
-        df = dat_wind if df.empty else pd.concat([df, dat_wind], ignore_index=True)
+    # Wind labels (presence, intensity, PIB) come only from TSTM WND GST reports. DAT
+    # wind-damage points are deliberately left out: their times are unreliable.
     if not df.empty:
         iy_all, ix_all, valid = _report_cell_indices(df)
         wind_mph = df["wind_mph"].to_numpy() if "wind_mph" in df.columns \

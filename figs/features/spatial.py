@@ -57,27 +57,91 @@ def directional_gradients(
     }
 
 
+class _GradientSampler:
+    """``directional_gradients`` for many fields at once. Where to sample depends only on
+    the motion and radius, so it is worked out once. Samples are interpolated as
+    a + f*(b - a), which keeps the gradient of a flat area exactly 0."""
+
+    TERMS = {"forward": ("ahead", "behind"), "leftward": ("left", "right"),
+             "straddling": ("ahead", "behind", "left", "right")}
+
+    def __init__(self, shape, motion, radius_mi: float, kinds):
+        self.shape, (ny, nx) = shape, shape
+        du, dv = _unit_motion(motion)
+        r = radius_mi * MI_TO_KM / FIGS_DX_KM
+        rows, cols = np.indices(shape).astype(float)
+        steps = {"ahead": (r * dv, r * du), "behind": (-r * dv, -r * du),
+                 "left": (r * du, -r * dv), "right": (-r * du, r * dv)}
+        self.at = {}
+        for side in {t for k in kinds for t in self.TERMS[k]}:
+            drow, dcol = steps[side]
+            y = np.clip(rows + drow, 0, ny - 1).ravel()    # = map_coordinates "nearest"
+            x = np.clip(cols + dcol, 0, nx - 1).ravel()
+            bad = ~(np.isfinite(y) & np.isfinite(x))        # no motion here -> NaN gradient
+            y0 = np.floor(np.where(bad, 0, y)).astype(np.intp)
+            x0 = np.floor(np.where(bad, 0, x)).astype(np.intp)
+            y1, x1 = np.minimum(y0 + 1, ny - 1), np.minimum(x0 + 1, nx - 1)
+            self.at[side] = (y0 * nx + x0, y0 * nx + x1, y1 * nx + x0, y1 * nx + x1,
+                             y - y0, x - x0)
+
+    def __call__(self, field: np.ndarray, kinds) -> dict[str, np.ndarray]:
+        f = field.ravel()
+        v = {}
+        for side in {t for k in kinds for t in self.TERMS[k]}:
+            a, b, c, d, fy, fx = self.at[side]
+            top, bottom = f[a], f[c]
+            top = top + fx * (f[b] - top)
+            bottom = bottom + fx * (f[d] - bottom)
+            v[side] = top + fy * (bottom - top)
+        out = {}
+        for k in kinds:
+            if k == "straddling":
+                g = (v["ahead"] + v["behind"]) - (v["left"] + v["right"])
+            else:
+                plus, minus = self.TERMS[k]
+                g = v[plus] - v[minus]
+            out[k] = g.reshape(self.shape)
+        return out
+
+
 def spatial_features(
     base_fields: dict[str, np.ndarray],
     motions: dict[str, tuple[np.ndarray, np.ndarray]],
     *,
     do_gradients: bool = True,
+    needed: set[str] | None = None,
 ) -> dict[str, np.ndarray]:
     """Spatial means (all radii) + per-motion directional gradients of those means.
 
     Output keys:
       ``{field}_mean{r}``                          (spatial mean)
       ``{field}_mean{r}_{motion}_{gradtype}``      (directional gradient)
+
+    ``needed`` (names a pruned model uses) skips every mean/gradient not in it.
     """
     out: dict[str, np.ndarray] = {}
-    for fname, field in base_fields.items():
-        for r in SPATIAL_MEAN_RADII_MI:
-            m = spatial_mean(field, r)
-            rkey = int(r)
-            out[f"{fname}_mean{rkey}"] = m
-            if do_gradients:
-                for mname, mvec in motions.items():
-                    grads = directional_gradients(m, mvec, r)
-                    for gt in GRADIENT_TYPES:
-                        out[f"{fname}_mean{rkey}_{mname}_{gt}"] = grads[gt]
+    if not base_fields:
+        return out
+    use = lambda name: needed is None or name in needed
+    for r in SPATIAL_MEAN_RADII_MI:
+        rkey = int(r)
+        # {motion: {gradient type: [fields]}} that are used at this radius
+        grads = {m: {gt: [f for f in base_fields if use(f"{f}_mean{rkey}_{m}_{gt}")]
+                     for gt in GRADIENT_TYPES} for m in motions} if do_gradients else {}
+        with_grad = {f for by in grads.values() for fields in by.values() for f in fields}
+        means = {f: spatial_mean(v, r) for f, v in base_fields.items()
+                 if f in with_grad or use(f"{f}_mean{rkey}")}
+        out.update({f"{f}_mean{rkey}": m for f, m in means.items()})
+        for mname, by in grads.items():
+            kinds = {}                                    # {field: gradient types used}
+            for gt, fields in by.items():
+                for f in fields:
+                    kinds.setdefault(f, []).append(gt)
+            if not kinds:
+                continue
+            sample = _GradientSampler(next(iter(means.values())).shape, motions[mname], r,
+                                      [gt for gt, fields in by.items() if fields])
+            for f, ks in kinds.items():
+                for gt, g in sample(means[f], ks).items():
+                    out[f"{f}_mean{rkey}_{mname}_{gt}"] = g
     return out

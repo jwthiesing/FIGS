@@ -163,30 +163,60 @@ def stencil(radius_mi: float) -> np.ndarray:
     return _stencil_offsets(radius_mi)
 
 
+@lru_cache(maxsize=None)
+def _stencil_rows(radius_mi: float) -> tuple:
+    """The stencil as one unbroken run of columns per row: ``(dy, first dx, last dx)``."""
+    off = stencil(radius_mi).astype(int)
+    return tuple((int(dy), int(dx.min()), int(dx.max()))
+                 for dy in np.unique(off[:, 0]) for dx in [off[off[:, 0] == dy, 1]])
+
+
+def _stencil_sum(a: np.ndarray, radius_mi: float) -> np.ndarray:
+    """Sum of ``a`` over each cell's circle (zero outside the grid), from running row sums."""
+    rows = _stencil_rows(radius_mi)
+    r = max(dy for dy, _, _ in rows)
+    ny, nx = a.shape
+    run = np.zeros((ny + 2 * r, nx + 2 * r + 1))
+    run[r:r + ny, r + 1:r + 1 + nx] = np.cumsum(a, axis=1, dtype=np.float64)
+    run[:, r + 1 + nx:] = run[:, r + nx:r + nx + 1]
+    out = np.zeros((ny, nx))
+    for dy, x0, x1 in rows:
+        band = run[r + dy:r + dy + ny]
+        out += band[:, r + x1 + 1:r + x1 + 1 + nx] - band[:, r + x0:r + x0 + nx]
+    return out
+
+
 def neighborhood_mean(field: np.ndarray, radius_mi: float) -> np.ndarray:
     """Mean of ``field`` over the circular neighborhood of each cell.
 
-    Uses a uniform circular kernel via FFT-free correlation through cumulative
-    summation is awkward for circles, so we accumulate shifted copies along the
-    stencil. Edges use available cells only (count-normalized). ``field`` may
-    contain NaN; NaNs are excluded from each local average.
+    Edges use available cells only (count-normalized). ``field`` may contain NaN;
+    NaNs are excluded from each local average. Running row sums make the cost grow
+    with the radius, not its square; results match a direct sum to rounding error.
     """
-    off = stencil(radius_mi)
-    ny, nx = field.shape
     valid = np.isfinite(field)
     filled = np.where(valid, field, 0.0)
-    acc = np.zeros_like(filled, dtype=np.float64)
-    cnt = np.zeros_like(filled, dtype=np.float64)
-    for dy, dx in off:
-        ys0, ys1 = max(0, dy), min(ny, ny + dy)
-        xs0, xs1 = max(0, dx), min(nx, nx + dx)
-        yd0, yd1 = max(0, -dy), min(ny, ny - dy)
-        xd0, xd1 = max(0, -dx), min(nx, nx - dx)
-        acc[yd0:yd1, xd0:xd1] += filled[ys0:ys1, xs0:xs1]
-        cnt[yd0:yd1, xd0:xd1] += valid[ys0:ys1, xs0:xs1]
+    acc = _stencil_sum(filled, radius_mi)
+    # Counts of 0/1 are exact. Where every value is zero, return exactly zero: a
+    # rounding residue there could cross a tree split at zero.
+    acc[_stencil_sum(filled != 0, radius_mi) == 0] = 0.0
+    cnt = _stencil_sum(valid, radius_mi)
     out = np.full_like(acc, np.nan)
     np.divide(acc, cnt, out=out, where=cnt > 0)
     return out
+
+
+@lru_cache(maxsize=1)
+def us_mask() -> np.ndarray:
+    """True where a cell's center is in the US (Natural Earth 1:50m), the only place
+    storm reports cover. Canada, Mexico and open water are False."""
+    import shapely
+    from cartopy.io import shapereader
+
+    path = shapereader.natural_earth("50m", "cultural", "admin_0_countries")
+    us = next(r.geometry for r in shapereader.Reader(path).records()
+              if r.attributes["ADM0_A3"] == "USA")
+    lat, lon = figs_latlon()
+    return shapely.contains_xy(us, lon, lat)
 
 
 def grid_info() -> dict:

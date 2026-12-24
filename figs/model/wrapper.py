@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 import contextlib
+import re
 import warnings
 
 
@@ -124,6 +125,10 @@ class GBDTModel:
             reg_lambda=self.hp["reg_lambda"],
             min_child_weight=self.hp["min_child_weight"],
             min_child_samples=self.hp.get("min_child_samples", 20),
+            # Caps each leaf's step before the learning rate (0 = none). At a very low
+            # starting rate a leaf full of events has almost no curvature, so an uncapped
+            # first step can overshoot to ~100% and the next one to ~0% (it broke v4.0)
+            max_delta_step=self.hp.get("max_delta_step", 1.0) if self.task == "binary" else 0.0,
             max_bin=min(self.hp.get("max_bin", 255), 255),  # >255 -> uint16 binned (2x RAM)
             force_col_wise=True,                    # wide data: skip the row/col probe (saves RAM)
             n_jobs=-1,                              # all cores
@@ -141,9 +146,54 @@ class GBDTModel:
         self._model = lgb.LGBMClassifier(**params)
         with _no_feature_name_warning():
             self._model.fit(X, y, sample_weight=sample_weight)
+        self._check_steps()
+
+    def _check_steps(self, first: float = 12.0, later: float = 3.0):
+        """Refuse a model whose training overshot: a log-odds spread over ``first`` in the
+        first tree, or a step over ``later`` in any other. Sound models (v1.0-v3) stay
+        under 10 and 2.4; v4.0's broken ones reached 17 and 66."""
+        b = getattr(self._model, "booster_", self._model)
+        k = b.num_model_per_iteration()
+        v = [np.array(x.split(), float)
+             for x in re.findall(r"^leaf_value=(.*)$", b.model_to_string(), re.M)]
+        a = max((x.max() - x.min() for x in v[:k]), default=0.0)
+        z = max((np.abs(x).max() for x in v[k:]), default=0.0)
+        if a > first or z > later:
+            raise RuntimeError(
+                f"unstable training: first-tree spread {a:.1f}, largest later step {z:.1f} "
+                "(log-odds). Lower max_delta_step or the sample weights.")
+
+    def lgb_train_params(self, n_classes: int = 2) -> dict:
+        """Parameters for LightGBM's native API (Dataset construction + training)."""
+        # pre-filtering would judge features on the small binning sample
+        return {**self._lgb_params(n_classes), "feature_pre_filter": False}
+
+    def fit_dataset(self, dset, y: np.ndarray):
+        """Fit a binary model on an already-binned LightGBM Dataset (its weights are
+        used as they are), so the raw feature matrix never has to be in memory."""
+        import lightgbm as lgb
+
+        self.classes_ = np.unique(np.asarray(y).astype(np.int32))
+        if self.task != "binary" or self.backend != "lightgbm" or len(self.classes_) != 2:
+            raise ValueError("fit_dataset needs a lightgbm binary task with both classes")
+        dset.set_label(np.asarray(y, dtype=np.float32))
+        self._model = lgb.train(self.lgb_train_params(), dset,
+                                num_boost_round=self.hp["n_estimators"])
+        self._model.free_dataset()
+        self._check_steps()
+        return self
+
+    def set_threads(self, n: int):
+        """Limit prediction threads (LightGBM only)."""
+        self.num_threads = int(n)
+        if hasattr(self._model, "set_params"):
+            self._model.set_params(n_jobs=int(n))
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         X = np.asarray(X, dtype=np.float32)
+        if type(self._model).__name__ == "Booster":          # fit_dataset
+            p = self._model.predict(X, num_threads=getattr(self, "num_threads", 0))
+            return np.column_stack([1.0 - p, p])
         if self.backend == "mlx":
             import mlx.core as mx
 

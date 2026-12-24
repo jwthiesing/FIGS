@@ -35,8 +35,16 @@ class Calibrator:
 
             eps = 1e-6
             logit = np.log(np.clip(p, eps, 1 - eps) / (1 - np.clip(p, eps, 1 - eps)))
-            self._model = LogisticRegression()
+            # sklearn's defaults stop on the size of the mean gradient, which for events
+            # this rare is tiny from the start: tornado fits quit after ~3 iterations
+            # with the intercept still near 0 (probabilities ~1.4x too high).
+            self._model = LogisticRegression(solver="newton-cholesky", tol=1e-10, max_iter=500)
             self._model.fit(logit.reshape(-1, 1), y.astype(int), sample_weight=sample_weight)
+            # a converged fit reproduces the event frequency of its own data
+            ratio = (np.average(self.transform(p), weights=sample_weight)
+                     / np.average(y, weights=sample_weight))
+            if abs(ratio - 1) > 0.01:
+                raise RuntimeError(f"calibration did not converge (forecast/observed {ratio:.3f})")
         return self
 
     def transform(self, p: np.ndarray) -> np.ndarray:

@@ -8,6 +8,9 @@ distribution within each hazard, **and the Peak Intensity Bin (PIB)** — the mo
 probable peak intensity within 25 mi — then renders SPC-style probability +
 Conditional Intensity Guidance (CIG) products + PIB products.
 
+Release history is in [CHANGELOG.md](CHANGELOG.md). This page describes the current
+code; the models in `Data/models` are v4.0.
+
 ## Architecture (download-optimized)
 
 - **Deterministic features come from the main run only** (the most-recent HRRR
@@ -23,9 +26,11 @@ Conditional Intensity Guidance (CIG) products + PIB products.
 - **Output post-processing**: every prediction grid is the per-cell **median of
   Gaussian smooths at 0 / 25 / 50 mi** (a robust de-speckle that keeps real maxima
   but tempers single-cell noise) before any prob/CIG/categorical product.
-- **Bagging (optional, `--bags K`)**: per band/hazard, train K hazard models each
-  on **all positives + a disjoint 1/K fold of the negatives**, averaged at predict
-  — covers all stored negatives past a single model's RAM ceiling, and smooths.
+- **Bagging (`--bags K`, default 3)**: per band/hazard, train K hazard models each
+  on **all positives + a disjoint 1/K fold of the negatives**, averaged at predict.
+- **Streamed training (`--stream`, LightGBM)**: rows are binned one part file at a
+  time (1 byte per value instead of 4+), so 3 bags cover every negative without
+  holding the raw matrix, and calibration uses every validation row.
 - **Parallel inference**: `predict` assembles the forecast hours across worker
   **processes** (`--workers`), so both the HRRR download and the feature build
   scale across cores; isobaric reads self-heal truncated concurrent fetches.
@@ -38,6 +43,14 @@ Conditional Intensity Guidance (CIG) products + PIB products.
 Plus the **PIB subsystem**: per hazard, a 7-class distribution over the unified
 **Peak Intensity Bin** scale (PIB1..PIB7 = "most probable peak intensity within
 25 mi"), rendered as a probability/PIB overlap product (see below).
+
+### What counts as a report
+
+- **Wind:** only thunderstorm wind gust reports (IEM `TSTM WND GST`) of 50 kt or more.
+  Non-thunderstorm gusts, damage-only reports and DAT wind points do not count.
+- **Tornado:** SPC (SVRGIS) tracks through 2025, plus storm reports and DAT tracks.
+  2026 has no SPC data yet, so those tornadoes are used in training but not scored.
+- **Split by UTC weekday:** Saturday = validation, Sunday = test, the rest = training.
 
 ### Peak Intensity Bins (PIB)
 
@@ -60,10 +73,10 @@ bound** (ambiguous → higher/more-severe bin — apt for a *peak* target):
   maximum PIB over all reports/tracks whose 25 mi neighborhood covers it.
 - **Wind / tornado use rated WIND SPEED (mph), not EF.** Tornado PIB comes only
   from the **NWS DAT** damage-survey wind speed (Damage Lines `maxwind`, stamped
-  along the full track path like the SVRGIS tracks; Damage Points back up wind).
+  along the full track path like the SVRGIS tracks).
   There is **no EF→mph table** — a tornado/wind with no DAT/measured speed counts
-  for occurrence but gets no PIB. Hail PIB uses diameter; wind PIB uses native LSR
-  mph + DAT damage-wind backfill.
+  for occurrence but gets no PIB. Hail PIB uses diameter; wind PIB uses the
+  measured gust speed of thunderstorm gust reports.
 - **DAT timing.** DAT timestamps are unreliable, so DAT is fetched per **UTC day**
   and each event is timed by association to the nearest same-day SVRGIS track / LSR
   report **within 25 mi** (unmatched DAT events are dropped).
@@ -188,13 +201,28 @@ python -m figs.cli build-data \
 #     left untouched. Re-run training afterward to pick them up.
 python -m figs.cli augment-data --parquet Data/processed/figs_2020_2023.parquet --workers 8
 
-# 2. Train lead-banded hazard + conditional-intensity models + calibrators
-#    (LightGBM backend; bagging + regularization; calibrator on the held-out split).
-python -m figs.cli train --parquet Data/processed/figs_2020_2023.parquet \
+# 1c. (optional) After changing the report rules, rewrite the labels into a NEW dataset
+#     (features are copied unchanged, no GRIB needed).
+python -m figs.cli relabel-data --parquet Data/processed/figs_v3.parquet \
+  --out Data/processed/figs_v4.parquet --workers 4
+
+# 1d. (optional) Build an exact list of valid hours (CSV with a valid_time column)
+#     into an existing dataset.
+python -m figs.cli build-data --hours-file Data/processed/figs_v4_extra_hours.csv \
+  --out Data/processed/figs_v4.parquet --bands 6,12,18 --workers 8 --resume
+
+# 2. Train lead-banded hazard + conditional-intensity + PIB models + calibrators
+#    (this is the v4.0 configuration; add --resume to continue an interrupted run).
+python -m figs.cli train --stream --parquet Data/processed/figs_v4.parquet \
+  --models Data/models_v4 --hour-weights Data/processed/figs_v4_extra_hours.csv \
+  --calib-skip-hours Data/processed/figs_v4_extra_hours.csv \
   --backend lightgbm --calibrator logistic --bags 3 \
   --depth 6 --num-leaves 48 --min-child-samples 300 --min-child-weight 20 \
-  --colsample 0.5 --reg-lambda 5 --max-bin 63 --trees 600 --lr 0.04 \
-  --max-rows-per-band 1000000 --val-rows 250000
+  --colsample 0.5 --reg-lambda 5 --max-bin 63 --trees 600 --lr 0.04
+
+# 2b. Score every version on the same held-out Sundays (only new scores are computed),
+#     then run notebooks/06_version_comparison.ipynb for the plots.
+python -m figs.model.compare
 
 # 3. Forecast a HRRR cycle -> netCDF + SPC-style plots/animations + cumulative daily.
 #    Forecast hours are downloaded + computed across worker processes.
@@ -203,7 +231,9 @@ python -m figs.cli predict --run 2024-05-21T12 --fmax 36 --workers 4
 
 # Analysis notebooks (run with the met kernel):
 #   notebooks/01_case_analysis  02_training_progress  03_feature_dependence
-#   04_csi_accuracy  05_report_database
+#   04_csi_accuracy  05_report_database  06_version_comparison
+#   07_case_maps (versions vs. observed reports on past cases; reads saved predictions
+#   from Data/products/<version>/, and RUN_MISSING = True makes the missing ones)
 ```
 
 ### build-data flags & env vars
@@ -213,6 +243,8 @@ python -m figs.cli predict --run 2024-05-21T12 --fmax 36 --workers 4
 | `--members N` | 6 | time-lagged ensemble members (probability fields) |
 | `--bands h1,h2,…` | 6,12,18,24,30,36,42,48 | one sample per lead hour, per severe hour |
 | `--min-reports N` | 1 | only build hours with ≥ N severe reports |
+| `--hours-file CSV` | — | build exactly these valid hours instead of `--start`/`--end` |
+| `--resume` | off | keep existing part files and build only the missing samples |
 | `--workers N` | 1 | samples built concurrently (separate processes) |
 | `--flush-every N` | 25 | write a parquet part-file every N samples |
 | `--min-free-gb N` | 50 | hard-stop (+checkpoint) when free disk drops below |
@@ -239,17 +271,25 @@ from the cached GRIB. Idempotent (re-running overwrites the same columns).
 |---|---|---|
 | `--backend` | mlx | `lightgbm` (fast multithreaded CPU, native sample weights) or `mlx` |
 | `--calibrator` | logistic | probability calibrator (`logistic` robust to sparse bins; `isotonic`) |
-| `--bags N` | 1 | bagging: N hazard models/band, each all-positives + a disjoint 1/N negative fold, averaged |
-| `--max-rows-per-band N` | none | cap a band's (per-bag) TRAIN rows at read time (bounds RAM) |
-| `--val-rows N` | 1,000,000 | cap validation rows read for metrics/calibration |
+| `--bags N` | 3 | bagging: N hazard models/band, each all-positives + a disjoint 1/N negative fold, averaged |
+| `--stream` | off | LightGBM only: bin the data part by part so few bags can use every negative |
+| `--hour-weights CSV` | — | with `--stream`: extra weight for hours that stand in for many similar ones (capped at 25) |
+| `--calib-skip-hours CSV` | — | with `--stream`: hours (`valid_time` column) to leave out of calibration |
+| `--us-only` | off | with `--stream`: train and calibrate on US cells only, where storm reports exist (for v4.1) |
+| `--resume` | off | with `--stream`: keep the models already in `--models` and train the rest |
+| `--features JSON` | all | train on a feature list written by `select-features` |
+| `--max-rows-per-band N` | none | cap a band's (per-bag) TRAIN rows; with `--stream` it thins only negatives, without it whole files are skipped |
+| `--val-rows N` | 1,000,000 | cap validation rows (ignored with `--stream`, which uses them all) |
 | `--max-bin N` | 255 | LightGBM feature bins; lower (63/127) cuts histogram RAM at wide feature counts |
 | `--num-leaves N` | 2^depth | leaves/tree; set below the ceiling to regularize |
 | `--min-child-samples` / `--min-child-weight` | 20 / 1.0 | min rows / min sum-hessian per leaf (raise for rare classes) |
+| `--max-delta-step` | 1 | LightGBM hazard models: caps each leaf's step so rare-event models do not overshoot (0 = no cap). Training stops with an error if a model still overshoots |
 | `--colsample` / `--subsample` / `--reg-lambda` | 0.7 / 0.7 / 1.0 | per-tree feature & row fractions, L2 |
 | `--trees` / `--depth` / `--lr` | 300 / 6 / 0.05 | boosting rounds, max depth, learning rate |
 
-LightGBM needs ~2.5× the feature matrix transiently (≈20 KB/row at this width), so
-`--max-rows-per-band` is the RAM dial; `--bags` extends negative coverage past it.
+Without `--stream`, LightGBM needs ~2.5× the feature matrix transiently (≈26 KB/row at
+6,560 features), so `--max-rows-per-band` is the RAM dial. With it, 2.1M rows per bag
+fit on a 64 GB Mac.
 
 ### predict flags
 
@@ -277,7 +317,8 @@ feature computes. The `--min-free-gb` guard makes overruns safe.
 | M5 real fetch + dataset builder + mlx-boosting GBDT | ✅ done |
 | M6 lead-banded training (LightGBM, bagging, regularization) + calibration + band-aware all-band predict | ✅ done |
 | M7 products: SPC plots/animations, cumulative daily, netCDF, CIG mapping (hatched, outlined), smooth-median postprocess, IEM SPC-outlook vector contours (legacy SIGN + 2026 CIG tiers) | ✅ done |
-| M8 full 2020–2023 build → train → backtest | ⏳ running |
+| M8 full 2020–2023 build → train → backtest | ✅ done (v3) |
+| M9 v4.0: thunderstorm-only wind labels, data through 2026, all EF2+ hours | ✅ released 2026-12-24 |
 
 Validation (vs MetPy, single column): Bunkers RM/LM, per-layer SRH (exact for
 same motion), SBCAPE/MLCAPE within ~7%, DCAPE within ~25% (wet-bulb-seeded
