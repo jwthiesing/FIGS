@@ -35,7 +35,7 @@ from ..config import DATA_ROOT, HAZARDS, INTENSITY_BINS, PIB_LABELS, PROCESSED
 
 ROOT = Path(__file__).resolve().parents[2]
 PARTS = PROCESSED / "figs_v4_1_parts"           # the v4.0 parts plus v4.1's quiet hours
-OLD_PARTS = PROCESSED / "figs_v3_parts"         # only for the pre-v4 wind labels
+OLD_PARTS = PROCESSED / "figs_v3_labels"        # v3 dataset labels, for the pre-v4 wind labels
 EXTRA_HOURS = PROCESSED / "figs_v4_1_extra_hours.csv"
 CACHE = PROCESSED / "version_comparison"
 

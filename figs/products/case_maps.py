@@ -6,7 +6,8 @@ nonsignificant and significant wind or hail reports). Used by
 ``notebooks/07_case_maps.ipynb``.
 
 Predictions are read from ``Data/products/<folder>/``, one folder per version.
-``fill`` makes the missing ones.
+``fill`` makes the missing ones. ``show`` displays finished figures from
+``Data/products/case_maps/`` and draws only those that are missing or out of date.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..config import MODELS, PRODUCTS, SEVERE_THRESHOLDS, SPC_PROB_LEVELS
+from ..config import MODELS, PROCESSED, PRODUCTS, SEVERE_THRESHOLDS, SPC_PROB_LEVELS
 from ..data import grid, reports
 from ..data.labels import _severe_value_threshold
 from . import netcdf, plots, summary
@@ -107,7 +108,167 @@ COMPARISON_CASES |= {
     for k, (h, what, earlier) in _SMALLER.items()}
 # one of its two wind reports is a lone one in Arizona
 COMPARISON_CASES["2024-04-26 18Z"]["frame_east_of"] = {"wind": -105.0}
+# frame_box (south, north, west, east): only what lies inside sets the frame, for every hazard
+# frame_risk: that map's frame also takes in the whole FIGS risk area, not only the reports
+COMPARISON_CASES["2026-11-02 12Z"]["frame_risk"] = ("tor",)      # Oklahoma, where v3 ran too high
 COMPARISON = ("v3", "v4.1")
+# Shown without v3: practically perfect, SPC and v4.1 (see plot_single)
+SINGLE_CASES = {
+    "2021-07-19 15Z": {"hours": (1, 12), "split": "not in the dataset",
+                       "what": "North Dakota and Minnesota, severe wind and large hail",
+                       "role": "not in the dataset: never used for training, calibration or scoring"},
+    "2024-04-25 18Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "High Plains hail and brief tornadoes, then morning tornadoes in Oklahoma",
+                       "role": "v4.1 trained on 3 of these 18 hours (22Z-00Z)", "frame_risk": ("tor",)},
+    "2024-04-26 15Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Nebraska, Iowa and Texas, tornado outbreak (the whole event)",
+                       "role": "v4.1 trained on 7 of these 12 hours (17Z-23Z) and was calibrated on 4 (00Z-03Z)",
+                       "frame_east_of": {"wind": -105.0}},     # one gust in Arizona
+    "2024-10-09 12Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Florida, tornado outbreak ahead of Hurricane Milton",
+                       "role": "v4.1 trained on 6 of these 12 hours (16Z, 18Z-22Z)"},
+    "2025-04-01 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Kansas and Oklahoma, hail, overnight wind and brief tornadoes",
+                       "role": "v4.1 trained on 1 of these 12 hours (03Z Apr 2)",
+                       # the Plains, not the brief tornadoes in California and Idaho
+                       "frame_east_of": {"tor": -105.0}, "frame_risk": ("tor",)},
+    "2025-06-08 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Texas and Oklahoma, very large hail, severe wind and a few tornadoes",
+                       "role": "v4.1 trained on 4 of these 12 hours (00Z-03Z)",
+                       "frame_west_of": {"tor": -93.0}, "frame_risk": ("tor",)},     # not the East
+    "2025-10-18 18Z": {"hours": (1, 12), "split": "not in the dataset",
+                       "what": "Arkansas, Louisiana and Mississippi, a few weak tornadoes",
+                       "role": "not in the dataset: never used for training, calibration or scoring",
+                       "frame_risk": ("tor",)},
+    "2026-06-09 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Plains, very large severe wind outbreak",
+                       "role": "v4.1 trained on 8 of these 12 hours (22Z-05Z)",
+                       "frame_risk": ("tor",)},
+    "2026-06-11 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Illinois, Indiana and Michigan, tornado outbreak",
+                       "role": "v4.1 trained on 6 of these 12 hours (22Z-03Z)",
+                       "frame_risk": ("tor",)},
+    "2026-06-17 18Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Midwest to the Ohio Valley, long-lived tornado outbreak",
+                       "role": "v4.1 trained on 11 of these 18 hours (all but 19Z, 20Z, 23Z, 03Z, 06Z, 10Z, 12Z)",
+                       "frame_risk": ("tor",)},
+    "2024-11-02 18Z": {"hours": (1, 18), "split": "held out",
+                       "what": "Oklahoma, overnight tornadoes around Oklahoma City",
+                       "role": "never used for training or calibration",
+                       # not the small risk area on the Pacific Northwest coast
+                       "frame_east_of": {"tor": -110.0}, "frame_risk": ("tor",)},
+    "2026-03-06 18Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Michigan, then Oklahoma to Arkansas overnight, strong tornadoes",
+                       "role": "v4.1 trained on 1 of these 18 hours (21Z) and was calibrated on 4 (00Z, 01Z, 09Z, 12Z)",
+                       "frame_risk": ("tor",)},
+    "2021-03-13 18Z": {"hours": (1, 12), "split": "calibration",
+                       "what": "Texas Panhandle to Kansas, tornadoes",
+                       "role": "v4.1 trained on none of these 12 hours and was calibrated on 3 (20Z, 21Z, 22Z)",
+                       "frame_risk": ("tor",)},
+    "2026-10-11 12Z": {"hours": (1, 12), "split": "held out",
+                       "what": "North Carolina, morning and midday tornadoes",
+                       "role": "never used for training or calibration",
+                       "frame_east_of": {"tor": -90.0}, "frame_risk": ("tor",)},
+    "2026-12-06 12Z": {"hours": (1, 18), "split": "held out",
+                       "what": "Mississippi, Alabama and Georgia, daytime tornado outbreak",
+                       "role": "never used for training or calibration",
+                       "frame_risk": ("tor",)},
+    "2022-04-29 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Kansas and Nebraska, Andover tornado",
+                       "role": "v4.1 trained on 4 of these 12 hours (20Z-23Z) and was calibrated on 3 (00Z-02Z)",
+                       "frame_risk": ("tor",)},
+    "2026-04-17 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Midwest, very large tornado outbreak",
+                       "role": "v4.1 trained on 5 of these 12 hours (19Z-23Z) and was calibrated on 3 (00Z-02Z)",
+                       "frame_risk": ("tor",)},
+    "2026-06-21 18Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Illinois, tornadoes from afternoon to overnight",
+                       "role": "v4.1 trained on 2 of these 18 hours (00Z, 01Z)",
+                       "frame_risk": ("tor",)},
+    "2023-05-11 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Kansas and Oklahoma, weak tornadoes including Cole",
+                       "role": "v4.1 trained on 2 of these 12 hours (00Z, 03Z)",
+                       "frame_risk": ("tor",)},
+    "2025-03-30 18Z": {"hours": (1, 12), "split": "partly training",
+                       "what": "Midwest to the mid-South, many weak tornadoes",
+                       "role": "v4.1 trained on 4 of these 12 hours (00Z, 01Z, 02Z, 05Z)",
+                       "frame_risk": ("tor",), "frame_east_of": {"tor": -100}},
+    # Tropical cyclones
+    "2021-06-19 00Z": {"hours": (1, 18), "split": "partly calibration",
+                       "what": "Claudette, Gulf Coast",
+                       "role": "v4.1 was calibrated on 8 of these 18 hours (01Z to 13Z), trained on none",
+                       "frame_risk": ("tor",), "frame_box": (28, 36, -92, -82)},
+    "2021-07-08 00Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Elsa, Georgia to the Carolinas",
+                       "role": "v4.1 trained on 1 of these 18 hours (07Z)",
+                       "frame_risk": ("tor",), "frame_box": (28, 38, -84, -74)},
+    "2021-07-08 18Z": {"hours": (1, 14), "split": "partly training",
+                       "what": "Elsa, Carolinas to New Jersey",
+                       "role": "v4.1 trained on 1 of these 14 hours (23Z)",
+                       "frame_risk": ("tor",), "frame_box": (32, 42.5, -81, -71)},
+    "2021-08-17 12Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Fred, Georgia and the Carolinas",
+                       "role": "v4.1 trained on 3 of these 18 hours (14Z, 17Z, 20Z)",
+                       "frame_risk": ("tor",), "frame_box": (29, 39, -88, -77)},
+    "2021-08-18 18Z": {"hours": (1, 14), "split": "held out",
+                       "what": "Fred, Mid-Atlantic to the Northeast",
+                       "role": "never used for training or calibration",
+                       "frame_risk": ("tor",), "frame_box": (36, 44, -81, -69)},
+    "2021-08-29 18Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Ida, landfall and Gulf Coast",
+                       "role": "v4.1 trained on 1 of these 18 hours (11Z)",
+                       "frame_risk": ("tor",), "frame_box": (28, 36, -93, -83)},
+    "2021-08-30 12Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Ida, Mississippi and Alabama",
+                       "role": "v4.1 trained on 2 of these 18 hours (13Z, 22Z)",
+                       "frame_risk": ("tor",), "frame_box": (28, 37, -92, -82)},
+    "2021-09-01 12Z": {"hours": (1, 14), "split": "partly training",
+                       "what": "Ida, Mid-Atlantic tornadoes",
+                       "role": "v4.1 trained on 3 of these 14 hours (18Z, 20Z, 22Z)",
+                       "frame_risk": ("tor",), "frame_box": (36, 43.5, -80, -69)},
+    "2022-09-27 18Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Ian, Florida ahead of landfall",
+                       "role": "v4.1 trained on 2 of these 18 hours (20Z, 01Z)",
+                       "frame_risk": ("tor",), "frame_box": (24, 31, -84, -78)},
+    "2023-08-30 06Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Idalia, Florida to the Carolinas",
+                       "role": "v4.1 trained on 1 of these 18 hours (00Z)",
+                       "frame_risk": ("tor",), "frame_box": (27, 37, -85, -75)},
+    "2024-07-08 12Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Beryl, Texas and Louisiana outbreak",
+                       "role": "v4.1 trained on 8 of these 18 hours (16Z, 18Z, 19Z, 20Z, 21Z, 23Z, 00Z, 01Z)",
+                       "frame_risk": ("tor",), "frame_box": (28, 37, -98, -89)},
+    "2024-07-10 12Z": {"hours": (1, 14), "split": "partly training",
+                       "what": "Beryl, New York",
+                       "role": "v4.1 trained on 1 of these 14 hours (17Z)",
+                       "frame_risk": ("tor",), "frame_box": (39, 45, -83, -71)},
+    "2024-08-05 18Z": {"hours": (1, 14), "split": "partly training",
+                       "what": "Debby, Georgia and the Carolinas",
+                       "role": "v4.1 trained on 3 of these 14 hours (23Z, 00Z, 01Z)",
+                       "frame_risk": ("tor",), "frame_box": (28, 37, -85, -75)},
+    "2024-08-08 12Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Debby, Carolinas and Virginia",
+                       "role": "v4.1 trained on 2 of these 18 hours (21Z, 00Z)",
+                       "frame_risk": ("tor",), "frame_box": (32, 41, -83, -73)},
+    "2024-09-26 06Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Helene, Florida to the Carolinas ahead of landfall",
+                       "role": "v4.1 trained on 1 of these 18 hours (12Z)",
+                       "frame_risk": ("tor",), "frame_box": (24, 37, -86, -76)},
+    "2024-09-27 00Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Helene, overnight and morning in the Carolinas",
+                       "role": "v4.1 trained on 3 of these 18 hours (10Z, 16Z, 18Z)",
+                       "frame_risk": ("tor",), "frame_box": (29, 38, -86, -76)},
+    "2025-07-06 06Z": {"hours": (1, 18), "split": "partly training",
+                       "what": "Chantal, North Carolina",
+                       "role": "v4.1 trained on 1 of these 18 hours (00Z)",
+                       "frame_risk": ("tor",), "frame_box": (32, 39, -82, -74)},
+    "2026-10-10 12Z": {"hours": (1, 14), "split": "partly calibration",
+                       "what": "Isaias, Georgia and South Carolina",
+                       "role": "v4.1 was calibrated on 2 of these 14 hours (18Z, 21Z), trained on none",
+                       "frame_risk": ("tor",), "frame_box": (30, 38, -84, -75)},
+}
+
+CUSTOM_CASES = {}                         # filled by ``custom``
 
 # ``folder``: under Data/products. ``commit_of``: version whose models come from git
 # (see model.compare). ``models``: a local model folder.
@@ -173,12 +334,14 @@ def model_size(version: str) -> str:
 
 
 def parse(case: str) -> datetime:
-    return datetime.strptime(case, "%Y-%m-%d %HZ").replace(tzinfo=timezone.utc)
+    """The run of a case. Custom cases have their lead hours after it."""
+    return datetime.strptime(case[:14], "%Y-%m-%d %HZ").replace(tzinfo=timezone.utc)
 
 
 def spec_of(case: str) -> dict:
-    """Entry of a case in ``CASES`` or ``COMPARISON_CASES``."""
-    spec = CASES.get(case) or COMPARISON_CASES.get(case)
+    """Entry of a case in ``CASES``, ``COMPARISON_CASES``, ``SINGLE_CASES`` or ``CUSTOM_CASES``."""
+    spec = (CASES.get(case) or COMPARISON_CASES.get(case) or SINGLE_CASES.get(case)
+            or CUSTOM_CASES.get(case))
     if spec is None:
         raise KeyError(f"unknown case {case!r}; see CASES and menu()")
     return spec
@@ -209,12 +372,14 @@ def status(cases=None, versions=None) -> pd.DataFrame:
 
 
 def menu(split: str | None = None) -> pd.DataFrame:
-    """The comparison cases to choose from, with what was observed and which predictions
-    are saved. ``split``: only cases with ``"held out"`` or ``"calibration"`` hours."""
-    if split not in (None, "held out", "calibration"):
-        raise ValueError('split must be "held out", "calibration" or None')
+    """The cases to choose from, with what was observed and which predictions are saved.
+    ``split``: only cases whose group contains this, e.g. ``"held out"``, ``"calibration"`` or
+    ``"training"``."""
+    cases = {**COMPARISON_CASES, **SINGLE_CASES}
+    if split and not any(split in s["split"] for s in cases.values()):
+        raise ValueError(f"no group contains {split!r}: {sorted({s['split'] for s in cases.values()})}")
     rows = {}
-    for c, s in COMPARISON_CASES.items():
+    for c, s in sorted(cases.items()):
         if split and split not in s["split"]:
             continue
         tor, wind, hail = (observed(c, h) for h in ("tor", "wind", "hail"))
@@ -373,22 +538,30 @@ def _risk_area(fields, hazard) -> np.ndarray:
     return area & grid.us_mask()
 
 
-def _map_box(proj, fields, hazard, obs, aspect, west_of=None, east_of=None):
+def _map_box(proj, fields, hazard, obs, aspect, west_of=None, east_of=None,
+             with_risk=False, within=None):
     """Map box (projection meters): the observed events plus a margin, widened to
     ``aspect`` so panels fill their space. Stray events do not count. Forecasts do not
     either, unless nothing was observed. ``west_of`` / ``east_of``: only reports
-    west / east of this longitude set the frame. Also returns how many events fall outside."""
+    west / east of this longitude set the frame. ``with_risk``: the forecast risk area counts too.
+    ``within`` (south, north, west, east): only what lies inside sets the frame, if anything does.
+    Also returns how many events fall outside."""
     import cartopy.crs as ccrs
 
     pc = ccrs.PlateCarree()
     pts = proj.transform_points(pc, *_obs_points(hazard, obs))[:, :2] if len(obs) else np.empty((0, 2))
+    s, n, w, e = within or (-90, 90, -180, 180)
+    counts = lambda x, y: ((x < (180 if west_of is None else west_of)) & (x > (-180 if east_of is None else east_of))
+                           & (x >= w) & (x <= e) & (y >= s) & (y <= n))
     show = pts
     if len(pts):
-        x = np.asarray(_obs_points(hazard, obs)[0], float)
-        show = pts[(x < (180 if west_of is None else west_of)) & (x > (-180 if east_of is None else east_of))]
+        x, y = (np.asarray(v, float) for v in _obs_points(hazard, obs))
+        show = pts[counts(x, y)] if within is None or counts(x, y).any() else pts
     show = show[_not_isolated(show)]
     lat, lon = grid.figs_latlon()
     area = _risk_area(fields, hazard)
+    if within is not None and (area & counts(lon, lat)).any():
+        area &= counts(lon, lat)
     risk = proj.transform_points(pc, lon[area], lat[area])[:, :2]
     if not len(show):
         show = risk
@@ -396,6 +569,8 @@ def _map_box(proj, fields, hazard, obs, aspect, west_of=None, east_of=None):
         near = lambda a, b: (np.hypot(*(a[:, None] - b[None]).transpose(2, 0, 1)) < 4e5).sum(axis=1)
         keep = (near(show, show) > 1) | (near(show, risk) > 0)
         show = show[keep] if keep.any() else show
+        if with_risk:
+            show = np.concatenate([show, risk[counts(lon[area], lat[area])]])
     (x0, y0), (x1, y1) = show.min(0), show.max(0)
     margin = max(1e5, .08 * max(y1 - y0, (x1 - x0) / aspect))
     h = max(y1 - y0 + 2 * margin, (x1 - x0 + 2 * margin) / aspect, 9e5)      # at least 900 km tall
@@ -505,7 +680,9 @@ PP_SIGMA_KM = 120.0
 PP_CIG_SIGMA_KM = 80.0
 
 
-PP_CIG_PRIOR = 5.0                  # pseudo-reports of the ordinary (<CIG1) mix
+# Pseudo-reports of the ordinary (<CIG1) mix. Chosen by drawing the hatching from alternate
+# hours of reports and checking it against the other hours (2021-2025); see CHANGELOG.
+PP_CIG_PRIOR = {"tor": 2.0, "wind": 3.0, "hail": 3.0}
 
 
 def practically_perfect_cig(hazard: str, obs: pd.DataFrame) -> np.ndarray:
@@ -519,7 +696,7 @@ def practically_perfect_cig(hazard: str, obs: pd.DataFrame) -> np.ndarray:
     from . import cig
 
     ordinary = np.array(CIG_REFERENCE[hazard]["<CIG1"], float)
-    mix = PP_CIG_PRIOR * (ordinary / ordinary.sum())[:, None, None] * np.ones((1, *grid.us_mask().shape))
+    mix = PP_CIG_PRIOR[hazard] * (ordinary / ordinary.sum())[:, None, None] * np.ones((1, *grid.us_mask().shape))
     gx, gy = _grid_xy()
     if hazard == "tor":                                  # a track counts once, at its nearest point
         x0, y0 = grid.lcc_forward(obs.slon.to_numpy(float), obs.slat.to_numpy(float))
@@ -574,6 +751,11 @@ def plot_comparison(case: str, hazard: str):
     return plot_case(case, hazard, ("PP", "SPC", *COMPARISON))
 
 
+def plot_single(case: str, hazard: str, version: str = "v4.1"):
+    """Practically perfect, the SPC outlook and one version, side by side."""
+    return plot_case(case, hazard, ("PP", "SPC", version))
+
+
 def plot_case(case: str, hazard: str, versions=None):
     """One hazard, a panel per version (default: the SPC outlook and every version). ``"SPC"`` is the
     SPC outlook and ``"PP"`` the practically perfect forecast. Returns the matplotlib figure, or None (with a note) if there were no
@@ -602,7 +784,9 @@ def plot_case(case: str, hazard: str, versions=None):
     framed = ours if _risk_area(ours, hazard).any() else list(fields.values())
     box, outside = _map_box(proj, framed, hazard, obs, aspect=1.45,
                             west_of=spec_of(case).get("frame_west_of", {}).get(hazard),
-                            east_of=spec_of(case).get("frame_east_of", {}).get(hazard))
+                            east_of=spec_of(case).get("frame_east_of", {}).get(hazard),
+                            with_risk=hazard in spec_of(case).get("frame_risk", ()),
+                            within=spec_of(case).get("frame_box"))
     cols = 2 if len(versions) in (2, 4) else min(3, len(versions))
     rows = -(-len(versions) // cols)
     fig, axs = plt.subplots(rows, cols, figsize=(6.5 * cols, 5.2 * rows + (.8 if rows == 1 else 0)), dpi=200,
@@ -657,3 +841,178 @@ def plot_case(case: str, hazard: str, versions=None):
                  f"{spec['role']}" + (f"; {outside} observed outside the map" if outside else ""),
                  fontsize=13)
     return fig
+
+
+# --------------------------------------------------------------------------- #
+# Your own comparison, and finished figures kept on disk
+# --------------------------------------------------------------------------- #
+FIGURES = PRODUCTS / "case_maps"
+HOURS_USED = PROCESSED / "figs_hours_used.csv"      # hour: how v3 and v4.1 used it (remake after a retrain)
+# not part of how a map is drawn: a change here does not make saved figures out of date
+_NOT_DRAWING = {
+    "CASES", "COMPARISON_CASES", "SINGLE_CASES", "CUSTOM_CASES", "_MENU", "_SMALLER", "_CASE_NOTES",
+    "_ROLES", "_SUNDAY", "FIGURES", "HOURS_USED", "_NOT_DRAWING", "_menu_case", "menu", "status", "fill",
+    "hours_used", "custom", "panels_for", "_drawing_code", "figure_path", "_draw", "figures", "show"}
+
+
+def hours_used(run: datetime, hours: tuple, versions=COMPARISON) -> str:
+    """How many of the mapped hours each version trained on or was calibrated on, in words."""
+    if not HOURS_USED.exists():
+        return "not checked which versions trained on these hours"
+    used = pd.read_csv(HOURS_USED, index_col=0)
+    used.index = pd.to_datetime(used.index, utc=True)
+    valid = [pd.Timestamp(run + timedelta(hours=h)) for h in range(hours[0], hours[1] + 1)]
+    out = []
+    for v in versions:
+        if v not in used:                               # v1.1: no record
+            continue
+        n = used[v].reindex(valid).value_counts()
+        parts = [f"{verb} {n[k]}" for k, verb in (("train", "trained on"), ("calibration", "was calibrated on"))
+                 if n.get(k)]
+        out.append(f"{v} {' and '.join(parts)} of these {len(valid)} hours" if parts
+                   else f"{v} trained on none of these {len(valid)} hours")
+    return "; ".join(out) or "not checked which versions trained on these hours"
+
+
+def custom(run: str, hours: tuple, versions=("v4.1",), *, west_of: dict | None = None,
+           east_of: dict | None = None, whole_risk=()) -> str:
+    """Set up a comparison for any run, e.g. ``custom("2026-06-11 18Z", (1, 12))``, and return
+    its case name for ``show`` and ``fill``. ``hours``: first and last lead hour. ``west_of`` /
+    ``east_of``: e.g. ``{"tor": -93}``, only reports on that side set the map's frame.
+    ``whole_risk``: hazards whose frame also takes in the whole FIGS risk area."""
+    start = parse(run)
+    if start.strftime("%Y-%m-%d %HZ") != run:
+        raise ValueError(f"write the run like '2026-06-11 18Z', not {run!r}")
+    a, b = (int(h) for h in hours)
+    longest = 48 if start.hour % 6 == 0 else 18
+    if not 1 <= a <= b <= longest:
+        raise ValueError(f"hours must be (first, last) between 1 and {longest} for a {start:%HZ} run, not {hours}")
+    ours = [v for v in versions if v in PANELS]
+    name = f"{run} f{a:02d}-{b:02d}"
+    CUSTOM_CASES[name] = {
+        "hours": (a, b), "split": "custom", "what": "custom",
+        "role": hours_used(start, (a, b), ours) + ("; past the 18 hours the models train on" if b > 18 else ""),
+        "frame_west_of": dict(west_of or {}), "frame_east_of": dict(east_of or {}),
+        "frame_risk": tuple(whole_risk)}
+    return name
+
+
+def panels_for(case: str) -> tuple:
+    """A case's usual panels: without v3 where it has no saved forecast."""
+    return ("PP", "SPC", "v4.1") if case in SINGLE_CASES else ("PP", "SPC", *COMPARISON)
+
+
+@lru_cache
+def _drawing_code() -> str:
+    """The code and settings that decide how a map looks, without the lists of cases, so
+    adding a case leaves the other figures valid."""
+    import ast
+
+    from .. import config
+    from . import cig, spc
+
+    out = []
+    for m in (Path(__file__), *(Path(x.__file__) for x in (plots, summary, netcdf, cig, spc, grid))):
+        for node in ast.parse(m.read_text()).body:
+            names = {getattr(node, "name", None)}
+            for t in getattr(node, "targets", [getattr(node, "target", None)]):
+                names |= {x.id for x in ast.walk(t) if isinstance(x, ast.Name)} if t is not None else set()
+            if m != Path(__file__) or not names & _NOT_DRAWING:
+                out.append(ast.dump(node))
+    keep = ("SPC_PROB_LEVELS", "SEVERE_THRESHOLDS", "INTENSITY_BINS", "NEIGHBORHOOD_RADIUS_MI")
+    return "\n".join([*out, *(f"{k}={getattr(config, k)!r}" for k in keep)])
+
+
+def figure_path(case: str, hazard: str, versions=None) -> Path:
+    """Where this figure is kept. The name changes with anything that changes the map: the
+    case's settings, the reports, a version's predictions or label, or the drawing code."""
+    import hashlib
+
+    versions = tuple(versions or panels_for(case))
+    spec = spec_of(case)
+    parts = [case, hazard, versions, spec["hours"], spec["role"], hazard in spec.get("frame_risk", ()),
+             *(spec.get(k, {}).get(hazard) for k in ("frame_west_of", "frame_east_of")), spec.get("frame_box"),
+             observed(case, hazard).to_csv(), _drawing_code()]
+    for v in versions:
+        if v in PANELS:
+            f = find_predictions(case, v)
+            parts += [v, model_size(v), current_period(v), f and (f.name, f.stat().st_size, f.stat().st_mtime_ns)]
+    key = hashlib.sha256(repr(parts).encode()).hexdigest()[:12]
+    return FIGURES / f"{case.replace(' ', '_')}_{hazard}_{'-'.join(versions)}_{key}.png"
+
+
+def _draw(job: tuple) -> bool:
+    """Draw one figure and save it. False, with no file, if there is nothing to map."""
+    import io
+    import time
+
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    case, hazard, versions, spec, path = job
+    if case not in {**CASES, **COMPARISON_CASES, **SINGLE_CASES}:
+        CUSTOM_CASES[case] = spec                       # a worker process has none of its own
+    for wait in (3, 6, 12, None):                       # the SPC archive often times out
+        try:
+            fig = plot_case(case, hazard, versions)
+            break
+        except Exception:  # noqa: BLE001 - raised again after the last try
+            plt.close("all")
+            if wait is None or "SPC" not in versions:
+                raise
+            time.sleep(wait)
+    if fig is None:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    raw = io.BytesIO()
+    fig.savefig(raw, format="png", dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    # 256 colors: a third of the size, and looks the same
+    Image.open(raw).convert("RGB").quantize(256, method=Image.Quantize.MEDIANCUT,
+                                            dither=Image.Dither.NONE).save(tmp, "PNG", optimize=True)
+    tmp.replace(path)                                   # never leaves half a file
+    stem = path.stem.rsplit("_", 1)[0]
+    for old in FIGURES.glob(f"{stem}_*"):               # out-of-date copies of this same figure
+        if old.stem != path.stem and old.stem.rsplit("_", 1)[0] == stem:
+            old.unlink(missing_ok=True)
+    return True
+
+
+def figures(cases, hazards=tuple(NAMES), versions=None, *, redraw: bool = False, workers: int = 6) -> list[Path]:
+    """Saved figures for ``cases``, drawing those that are missing or out of date.
+    ``versions``: panels, e.g. ``("SPC", "v1.1", "v3", "v4.1")`` (default: ``panels_for``).
+    A hazard with no reports and no risk areas has no figure, only a printed note."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    cases = [cases] if isinstance(cases, str) else list(cases)
+    known = {"PP", "SPC", *PANELS}
+    if versions and not set(versions) <= known:
+        raise ValueError(f"panels must be among {sorted(known)}, not {sorted(set(versions) - known)}")
+    if not set(hazards) <= set(NAMES):
+        raise ValueError(f"hazards must be among {list(NAMES)}, not {list(hazards)}")
+    jobs, paths = [], []
+    for c in cases:
+        panels = tuple(versions or panels_for(c))
+        for h in hazards:
+            path = figure_path(c, h, panels)
+            paths.append(path)
+            if redraw or not path.exists():
+                jobs.append((c, h, panels, spec_of(c), path))
+    if len(jobs) < 3:
+        drawn = [_draw(j) for j in jobs]
+    else:
+        with ProcessPoolExecutor(min(workers, len(jobs))) as pool:
+            drawn = list(pool.map(_draw, jobs))
+    empty = [j[-1] for j, done in zip(jobs, drawn) if not done]
+    paths = [p for p in paths if p not in empty]
+    print(f"{len(paths)} figures: {sum(drawn)} drawn, {len(paths) - sum(drawn)} already saved")
+    return paths
+
+
+def show(cases, hazards=tuple(NAMES), versions=None, **kwargs) -> None:
+    """Display the figures of ``cases`` in a notebook (see ``figures``)."""
+    from IPython.display import Image, display
+
+    for p in figures(cases, hazards, versions, **kwargs):
+        display(Image(str(p)))

@@ -695,7 +695,7 @@ Run these with the `met` kernel.
 | `04_csi_accuracy` | Critical success index and accuracy |
 | `05_report_database` | The storm reports behind the labels |
 | `06_version_comparison` | v1.1, v2.1, v3 (as released and recalibrated) and later versions scored on the same held-out Sundays |
-| `07_case_maps` | Past cases mapped by version: four with SPC, v1.1, v3 and v4.1, and six more with practically perfect verification, SPC, v3 and v4.1 |
+| `07_case_maps` | Forecast maps for 67 past cases against practically perfect verification, SPC and the reports. Pick cases, or set up your own run, hours and versions; finished figures are kept on disk |
 | `W01`, `W02` | FIGS-W wildfire case analysis and training progress |
 
 `notebooks/_build_notebooks.py <name>.ipynb` rebuilds one notebook from its template.

@@ -81,6 +81,31 @@ held-out Sundays against v4.1.
    check whether that pattern holds on days picked by the forecast, not by what happened.
 3. **Tornado CIG near outbreaks.** v4.1 gave a 34% chance that the strongest tornado nearby is EF2+;
    53% was observed.
+   - **Time long tracks hour by hour.** The whole track now counts in the hour the tornado started.
+     Later hours usually still count as a tornado, from storm reports along the track, but those have
+     no EF rating, so they are left out of CIG training. Worst case, 2021-12-10 (22Z-09Z), against
+     tracks timed from those reports:
+
+     | Grid cells counted as hits, all 12 hours | Current | Correctly timed | Current hits in the wrong hour | Correct hits missing |
+     |---|---:|---:|---:|---:|
+     | Any tornado | 1,400 | 1,391 | 10% | 10% |
+     | EF2+ | 847 | 991 | 19% | 31% |
+
+     The Mayfield EF4 covered 135 cell-hours after its first hour; 105 are labeled as a tornado and none
+     as EF4.
+   - **How:** give each part of a track, and its rating, the hour the tornado was there. Fit the speed
+     to the storm reports along the track (that day's long tracks moved at a steady 49-65 mph), and use a
+     typical speed where there are too few. Do the same for DAT tracks, which set tornado PIB.
+   - **This is a CIG fix, not a probability fix.** v4.1 forecast 0.47 times the observed tornado hits that
+     day with either set of labels, so timing does not explain the low outbreak totals in item 2.
+   - **Use the corrected labels everywhere:** training weekdays, calibration Saturdays and scoring
+     Sundays, for tornado probability, CIG and PIB. Never mix old and new labels. Score v4.1 again on
+     the corrected Sundays, so both versions are judged by the same ones; its published scores used the old
+     labels and stay as they are, marked as such.
+   - **Check when rebuilding:** the dataset keeps only a sample of the cells with no event, so some
+     newly counted cells may be missing and those hours would need preprocessing again. The hours added
+     to cover every EF2+ tornado also have to be picked again with the corrected times.
+   - How much this improves CIG is not known; only one day has been checked.
 4. **Totals that run high:** quiet hours (1.6 to 1.9 times observed), and tornado and hail near
    borders and coasts (2.0 and 1.4 times).
 
@@ -458,11 +483,33 @@ Everything below is done unless it says otherwise.
   the 19 outbreaks scored above, only 2023-05-12 is not mapped: just its last hours fall outside the
   training data. Last are six smaller tornado days since v3's release (2026-09-30 to 2026-12-22),
   mostly weekdays. None of their mapped hours are in the dataset; v4.1 trained on one earlier hour of
-  the day for four of them. Every case map is now framed on the storm
+  the day for four of them. Twenty days have three-panel maps without v3 (hours v4.1 trained on, of
+  12): 2021-07-19 (0), 2024-04-25 (3 of 18), 2024-04-26 (7), 2024-10-09, Hurricane Milton (6),
+  2025-04-01 (1), 2025-06-08 (4), 2025-10-18 (0), 2026-06-09 (8), 2026-06-11 (6),
+  2026-06-17 (11 of 18), 2021-03-13 (0), 2024-11-02 (0 of 18), 2026-03-06 (1 of 18), 2026-10-11 (0),
+  2026-12-06 (0 of 18), 2022-04-29 (4), 2026-04-17 (5), 2026-06-21 (2 of 18),
+  2023-05-11 (2) and 2025-03-30 (4). Those with 4 or more are
+  not a test of its skill. Eighteen more three-panel maps cover 11 tropical cyclones from 2021 to 2026
+  (scores below). The notebook now shows
+  only the cases you pick, from figures kept in `Data/products/case_maps`; a map is redrawn only when
+  its case, reports, forecasts or drawing code change. Its last section maps any run, hours and panels
+  you choose, and says how many of the hours v3 and v4.1 trained on. Every case map is now framed on the storm
   reports plus a margin, ignoring stray ones, and maps with no reports and no risk areas are
   skipped. Observed tracks use Wikipedia's rating colors, with EF5 separate from EF4.
   Tornadoes newer than the SPC database now get their track and EF rating from NWS damage surveys (DAT). On two 2025 outbreaks with final SPC ratings, 57 of
   58 matched tornadoes had the same rating.
+  - **Tropical cyclone tornadoes.** v4.1 was scored near 12 storms (the 18 new runs, Milton and
+    2026-10-11), hour by hour. In the 285 hours it did not train on, it forecast 3.1 times as many tornado
+    cells as occurred, against 1.3 times in the other mapped cases, and 7.6% of its 15%+ cells had a tornado
+    against 23%. Part of that is the sample: every weekday hour with an EF2+ went to training, so the hours left
+    over are the quieter ones. Counting the trained hours too, it is 2.6 times against 1.3. It still found the
+    tornadoes: 129 of 165 were in 5%+ at their hour. In the only held-out test hours (9 hours, 19 tornadoes,
+    from Chantal and Isaias) it was far too low instead, 0.24 times.
+  - **Why FIGS shows more CIG than practically perfect.** Over the 39 mapped cases, 29% of v4.1's 2%+
+    tornado area is CIG3, against 6% for practically perfect. Practically perfect falls back to no
+    hatching away from strong reports, while v4.1 hatches wherever the environment supports it, and the
+    maps show v4.1's highest hour (averaged over the period, its CIG3 is 15%). So the area gap does not
+    show whether v4.1 overdoes CIG3; the EF2+ share inside its CIG3 (38%, 41% expected) is the better check.
   - **Practically perfect** is the reports in the period, within 25 miles, smoothed with a
     120 km Gaussian. Its CIG levels come from report intensities smoothed over 80 km, which is our own
     method and not a standard product.
@@ -479,7 +526,14 @@ Everything below is done unless it says otherwise.
     21.0 / 19.7 / 15.8, wind 13.9 / 14.2 / 12.4, hail 23.2 / 20.7 / 16.3.
   - **At 120 km,** forecasts of 5-10% verified about 6% of the time (80 km: 3-4%), but forecasts of
     35-45% verified about 55%, so it runs low in the biggest events.
-  - **CIG:** 80-100 km did best for wind and hail. Tornado CIG has no real skill at any radius.
+  - **CIG:** 80-100 km did best for wind and hail. Tornado CIG had no real skill at any radius with 5
+    ordinary reports mixed in; with 1 or 2 it has some (see below).
+  - **Ordinary reports mixed into the CIG hatching: 2 for tornado, 3 for wind and hail** (was 5 for all).
+    Same alternate-hours test, 12-hour periods, 2021-2025. With 5, tornado levels were held too low: the
+    EF2+ share inside CIG0-3 was 11 / 24 / 37 / 65%, against 7 / 20 / 30 / 41% expected; with 2 it is
+    9 / 19 / 28 / 43%. 0.5 to 1 scored slightly better overall, but their CIG1-3 had too few EF2+.
+    For wind, 1.5 to 3 beat 5 slightly and 3 is closest to the expected levels. For hail, 2 to 5 are tied and 3
+    fits slightly better. 24-hour periods and fewer reports gave the same picture.
   - **Against v4.1:** hour by hour on busy held-out Sundays, the radius whose spread of percentages
     looks most like v4.1's is about 150 km for tornado and wind and 120 km for hail.
 - **"Hours with 20 or more severe reports" is loose wording.** The hours were picked by counting
