@@ -106,7 +106,17 @@ held-out Sundays against v4.1.
      newly counted cells may be missing and those hours would need preprocessing again. The hours added
      to cover every EF2+ tornado also have to be picked again with the corrected times.
    - How much this improves CIG is not known; only one day has been checked.
-4. **Totals that run high:** quiet hours (1.6 to 1.9 times observed), and tornado and hail near
+4. **Whether v4.1 draws too much tornado CIG3.** Over the 67 mapped cases, 25% of its 2%+ tornado area is
+   CIG3, against 6% for practically perfect.
+   - **Not proof of a problem yet.** Practically perfect only hatches near strong tornadoes that happened, and
+     the maps show v4.1's highest hour. Where tornadoes did occur in its CIG3, 38% were EF2+ (41% expected).
+     Item 3 also points the other way: near outbreaks its EF2+ chance is too low.
+   - **What to check:** compare hour by hour instead of by the period's highest hour; check the EF2+ share inside
+     CIG3 separately at low (2-5%) and high (15%+) tornado probabilities; and use days picked by the
+     forecast, including ones where no strong tornado happened. Repeat after the track timing fix in item 3,
+     which changes the labels CIG is trained on.
+   - Change CIG3 only if its EF2+ share turns out too low, not to match practically perfect's area.
+5. **Totals that run high:** quiet hours (1.6 to 1.9 times observed), and tornado and hail near
    borders and coasts (2.0 and 1.4 times).
 
 **Not planned**
@@ -505,10 +515,10 @@ Everything below is done unless it says otherwise.
     over are the quieter ones. Counting the trained hours too, it is 2.6 times against 1.3. It still found the
     tornadoes: 129 of 165 were in 5%+ at their hour. In the only held-out test hours (9 hours, 19 tornadoes,
     from Chantal and Isaias) it was far too low instead, 0.24 times.
-  - **Why FIGS shows more CIG than practically perfect.** Over the 39 mapped cases, 29% of v4.1's 2%+
+  - **Why FIGS shows more CIG than practically perfect.** Over the 67 mapped cases, 25% of v4.1's 2%+
     tornado area is CIG3, against 6% for practically perfect. Practically perfect falls back to no
     hatching away from strong reports, while v4.1 hatches wherever the environment supports it, and the
-    maps show v4.1's highest hour (averaged over the period, its CIG3 is 15%). So the area gap does not
+    maps show v4.1's highest hour (averaged over the period, its CIG3 was 15% of the area over the first 39 cases). So the area gap does not
     show whether v4.1 overdoes CIG3; the EF2+ share inside its CIG3 (38%, 41% expected) is the better check.
   - **Practically perfect** is the reports in the period, within 25 miles, smoothed with a
     120 km Gaussian. Its CIG levels come from report intensities smoothed over 80 km, which is our own
@@ -532,6 +542,12 @@ Everything below is done unless it says otherwise.
     Same alternate-hours test, 12-hour periods, 2021-2025. With 5, tornado levels were held too low: the
     EF2+ share inside CIG0-3 was 11 / 24 / 37 / 65%, against 7 / 20 / 30 / 41% expected; with 2 it is
     9 / 19 / 28 / 43%. 0.5 to 1 scored slightly better overall, but their CIG1-3 had too few EF2+.
+  - **Tornado CIG hatching weighs each tornado by the area within 25 miles of its track.** Before, each
+    tornado counted once, so several brief weak ones could outweigh a long violent track. (Probabilities
+    already used whole tracks.) CIG3 goes from 4.6% to 6.2% of the 2%+ area, and 72 instead of 66
+    of 89 EF3+ tracks are in CIG3. In the alternate-hours test a mix of 2 still fits: 9 / 18 / 26 / 42%. Using the
+    strongest tornado per cell, as the training labels do, put all 89 in CIG3, and was not used: one brief
+    EF3 should not set CIG3 by itself.
     For wind, 1.5 to 3 beat 5 slightly and 3 is closest to the expected levels. For hail, 2 to 5 are tied and 3
     fits slightly better. 24-hour periods and fewer reports gave the same picture.
   - **Against v4.1:** hour by hour on busy held-out Sundays, the radius whose spread of percentages

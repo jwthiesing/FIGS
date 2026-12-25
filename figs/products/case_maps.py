@@ -690,30 +690,44 @@ def practically_perfect_cig(hazard: str, obs: pd.DataFrame) -> np.ndarray:
     product. At each cell the reports' intensities are averaged with a
     Gaussian (a report at the cell counts 1, one ``PP_CIG_SIGMA_KM`` away 0.61), together with
     ``PP_CIG_PRIOR`` reports of the ordinary mix so that a single strong report does not
-    set the level, and the resulting mix goes through the CIG rule the forecasts use."""
-    from ..config import CIG_REFERENCE
+    set the level, and the resulting mix goes through the CIG rule the forecasts use.
+    A tornado counts by the area within 25 miles of its track, so a long track outweighs
+    a brief one; one with no length counts as one report."""
+    from scipy.ndimage import gaussian_filter
+    from ..config import CIG_REFERENCE, NEIGHBORHOOD_RADIUS_MI
     from ..data.labels import intensity_bin
     from . import cig
 
     ordinary = np.array(CIG_REFERENCE[hazard]["<CIG1"], float)
     mix = PP_CIG_PRIOR[hazard] * (ordinary / ordinary.sum())[:, None, None] * np.ones((1, *grid.us_mask().shape))
     gx, gy = _grid_xy()
-    if hazard == "tor":                                  # a track counts once, at its nearest point
-        x0, y0 = grid.lcc_forward(obs.slon.to_numpy(float), obs.slat.to_numpy(float))
-        x1, y1 = grid.lcc_forward(obs.elon.to_numpy(float), obs.elat.to_numpy(float))
-        size = obs.ef
+    sigma = PP_CIG_SIGMA_KM * 1000
+    if hazard == "tor":
+        near = NEIGHBORHOOD_RADIUS_MI * 1609.344
+        cell = abs(gx[0, 1] - gx[0, 0])
+        cells = np.zeros_like(mix)                       # how many tornadoes of each rating reach a cell
+        for o in obs.itertuples():
+            k = intensity_bin(hazard, o.ef)
+            if k >= 0:                                   # not EFU or unrated
+                cells[k] += _track_distance(o, gx, gy) <= near
+        for k, n in enumerate(cells):                    # scaled so one with no length counts 1
+            mix[k] += gaussian_filter(n, sigma / cell, mode="constant") * 2 * sigma ** 2 / near ** 2
     else:
-        x0, y0 = grid.lcc_forward(*_obs_points(hazard, obs))
-        x1, y1, size = x0, y0, obs.magnitude
-    for a, b, c, d, v in zip(x0, y0, x1, y1, size):
-        k = intensity_bin(hazard, v)
-        if k < 0:                                        # EFU or not rated
-            continue
-        length2 = (c - a) ** 2 + (d - b) ** 2
-        t = np.clip(((gx - a) * (c - a) + (gy - b) * (d - b)) / length2, 0, 1) if length2 else 0.0
-        r2 = (gx - a - t * (c - a)) ** 2 + (gy - b - t * (d - b)) ** 2
-        mix[k] += np.exp(-r2 / (2 * (PP_CIG_SIGMA_KM * 1000) ** 2))
+        x, y = grid.lcc_forward(*_obs_points(hazard, obs))
+        for a, b, v in zip(x, y, obs.magnitude):
+            k = intensity_bin(hazard, v)
+            if k >= 0:
+                mix[k] += np.exp(-((gx - a) ** 2 + (gy - b) ** 2) / (2 * sigma ** 2))
     return cig.derive_cig_category(hazard, mix / mix.sum(axis=0))
+
+
+def _track_distance(tornado, gx, gy) -> np.ndarray:
+    """Distance (m) from each grid cell to the nearest point of a tornado's track."""
+    lon, lat = np.array([tornado.slon, tornado.elon], float), np.array([tornado.slat, tornado.elat], float)
+    (a, c), (b, d) = grid.lcc_forward(lon, lat)
+    length2 = (c - a) ** 2 + (d - b) ** 2
+    t = np.clip(((gx - a) * (c - a) + (gy - b) * (d - b)) / length2, 0, 1) if length2 else 0.0
+    return np.hypot(gx - a - t * (c - a), gy - b - t * (d - b))
 
 
 def _grid_xy():
