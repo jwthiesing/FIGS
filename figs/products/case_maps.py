@@ -27,7 +27,7 @@ from . import netcdf, plots, summary
 
 # v1.1 and v3 trained on none of these hours. v4 did not either, except that the two
 # Sunday cases reach a Monday, which v4 trains on, at 00Z.
-_SUNDAY = "held out through 23Z; v4.1 trained on hours from 00Z on, v1.1 and v3 did not"
+_SUNDAY = "held out through 23Z; v4.1 trained on hours from 00Z on, the other versions did not"
 CASES = {
     "2021-12-10 21Z": {"hours": (1, 12), "role": "calibration hours, never trained on"},
     "2024-04-27 18Z": {"hours": (1, 12), "role": "never trained on (Saturday: calibration; Sunday: test)"},
@@ -36,11 +36,12 @@ CASES = {
     "2025-05-18 18Z": {"hours": (1, 12), "role": _SUNDAY},
 }
 
-# More cases for the practically perfect / SPC / v3 / v4.1 comparison: every other weekend event v3
-# has forecast, with one run each: the latest synoptic one whose saved hours do not miss
-# more of the start than an earlier run's. Run: (mapped hours, what happened). Every hour
-# is a UTC Saturday (used only for calibration) or Sunday (held out), which no version
-# trains on, and within the 18 lead hours the models train on.
+# The practically perfect / SPC / v3 / v4.1 comparison shows the cases above and these: every
+# other weekend event v3 had forecast, then the other outbreaks (5 or more EF2+ tornadoes from
+# 12Z to 12Z) with enough weekend hours. One run each: the latest synoptic one that does not
+# miss the start. Run: (mapped hours, what happened). Every hour is a UTC Saturday (used only
+# for calibration) or Sunday (held out), which no version trains on, and within the 18 lead
+# hours the models train on.
 _MENU = {
     "2025-03-14 18Z": ((6, 12), "Missouri and Illinois, violent tornadoes, wind and hail"),
     "2025-06-20 18Z": ((6, 12), "North Dakota, violent tornado and significant wind"),
@@ -48,6 +49,19 @@ _MENU = {
     "2026-08-15 06Z": ((13, 18), "lower-end summer day"),
     "2026-10-09 12Z": ((12, 18), "Isaias on the Gulf Coast, no tornado or severe reports"),
     "2026-12-05 12Z": ((7, 18), "Texas to Arkansas and Louisiana, tornadoes and large hail"),
+    "2021-03-27 18Z": ((1, 12), "Arkansas to Tennessee, tornadoes"),
+    "2022-03-05 18Z": ((1, 12), "Iowa, violent tornado"),
+    "2022-11-04 18Z": ((6, 12), "Texas, Oklahoma and Arkansas, strong tornadoes"),
+    "2023-03-24 18Z": ((6, 12), "Mississippi and Alabama, violent tornado"),
+    "2023-03-31 18Z": ((6, 14), "Midwest to Mississippi, very large tornado outbreak"),
+    "2023-12-09 12Z": ((6, 17), "Tennessee, strong tornadoes"),
+    "2024-04-26 18Z": ((6, 12), "Nebraska and Iowa outbreak, evening hours"),
+    "2024-05-25 18Z": ((3, 17), "Texas to Arkansas, overnight tornadoes"),
+    "2024-05-26 12Z": ((1, 11), "Missouri to Kentucky, tornadoes"),
+    "2024-12-28 12Z": ((6, 18), "Texas to Alabama, large tornado outbreak"),
+    "2025-03-15 12Z": ((3, 17), "Mississippi and Alabama, violent tornado"),
+    "2025-04-05 18Z": ((3, 17), "Mississippi and Alabama, overnight tornadoes"),
+    "2025-05-16 18Z": ((6, 12), "Missouri to Kentucky, violent tornado"),
 }
 _ROLES = {
     "held out": "held out: never used for training or calibration",
@@ -66,7 +80,33 @@ def _menu_case(run: str, hours: tuple, what: str) -> dict:
     return {"hours": hours, "split": split, "what": what, "role": _ROLES[split] + far}
 
 
-COMPARISON_CASES = {k: _menu_case(k, *v) for k, v in _MENU.items()}
+# what ``menu`` says about the cases above: (group, what happened)
+_CASE_NOTES = {
+    "2021-12-10 21Z": ("calibration", "Arkansas to Kentucky, violent long-track tornadoes"),
+    "2024-04-27 18Z": ("calibration, then held out", "Southern Plains, tornado outbreak and large hail"),
+    "2024-05-19 18Z": ("held out, then v4.1 training", "Central Plains, significant wind, tornadoes and hail"),
+    "2025-05-18 18Z": ("held out, then v4.1 training", "Plains, tornadoes and very large hail"),
+}
+COMPARISON_CASES = {k: {**s, "split": _CASE_NOTES[k][0], "what": _CASE_NOTES[k][1]} for k, s in CASES.items()}
+COMPARISON_CASES |= {k: _menu_case(k, *v) for k, v in _MENU.items()}
+# Smaller tornado days since v3's release. Most are weekdays, but none of the mapped hours are in
+# the v4 dataset, so no version trained on them (checked 2026-12-24; check again after a retrain).
+# The last field: v4.1 trained on an earlier hour of the same day.
+_SMALLER = {
+    "2026-09-30 18Z": ((1, 12), "Kansas, repeated tornado reports", True),
+    "2026-10-21 12Z": ((1, 12), "Arizona, two morning tornadoes and hail", False),
+    "2026-10-22 12Z": ((6, 12), "New Mexico, one tornado and hail", True),
+    "2026-11-02 12Z": ((7, 18), "South Dakota and Oklahoma, two weak tornadoes", False),
+    "2026-12-03 12Z": ((9, 18), "Louisiana, one tornado", True),
+    "2026-12-22 18Z": ((3, 12), "Southeast Texas to Oklahoma and Missouri, strong tornado, wind and hail", True),
+}
+COMPARISON_CASES |= {
+    k: {"hours": h, "split": "not in the dataset", "what": what,
+        "role": "not in the dataset: never used for training, calibration or scoring"
+                + ("; v4.1 trained on an earlier hour that day" if earlier else "")}
+    for k, (h, what, earlier) in _SMALLER.items()}
+# one of its two wind reports is a lone one in Arizona
+COMPARISON_CASES["2024-04-26 18Z"]["frame_east_of"] = {"wind": -105.0}
 COMPARISON = ("v3", "v4.1")
 
 # ``folder``: under Data/products. ``commit_of``: version whose models come from git
@@ -333,21 +373,29 @@ def _risk_area(fields, hazard) -> np.ndarray:
     return area & grid.us_mask()
 
 
-def _map_box(proj, fields, hazard, obs, aspect, west_of=None):
+def _map_box(proj, fields, hazard, obs, aspect, west_of=None, east_of=None):
     """Map box (projection meters): the observed events plus a margin, widened to
     ``aspect`` so panels fill their space. Stray events do not count. Forecasts do not
-    either, unless nothing was observed. ``west_of``: only reports west of this longitude
-    set the frame. Also returns how many events fall outside."""
+    either, unless nothing was observed. ``west_of`` / ``east_of``: only reports
+    west / east of this longitude set the frame. Also returns how many events fall outside."""
     import cartopy.crs as ccrs
 
     pc = ccrs.PlateCarree()
     pts = proj.transform_points(pc, *_obs_points(hazard, obs))[:, :2] if len(obs) else np.empty((0, 2))
-    show = pts if west_of is None else pts[_obs_points(hazard, obs)[0] < west_of]
+    show = pts
+    if len(pts):
+        x = np.asarray(_obs_points(hazard, obs)[0], float)
+        show = pts[(x < (180 if west_of is None else west_of)) & (x > (-180 if east_of is None else east_of))]
     show = show[_not_isolated(show)]
+    lat, lon = grid.figs_latlon()
+    area = _risk_area(fields, hazard)
+    risk = proj.transform_points(pc, lon[area], lat[area])[:, :2]
     if not len(show):
-        lat, lon = grid.figs_latlon()
-        area = _risk_area(fields, hazard)
-        show = proj.transform_points(pc, lon[area], lat[area])[:, :2]
+        show = risk
+    elif len(risk):                             # nor do lone events far from every risk area
+        near = lambda a, b: (np.hypot(*(a[:, None] - b[None]).transpose(2, 0, 1)) < 4e5).sum(axis=1)
+        keep = (near(show, show) > 1) | (near(show, risk) > 0)
+        show = show[keep] if keep.any() else show
     (x0, y0), (x1, y1) = show.min(0), show.max(0)
     margin = max(1e5, .08 * max(y1 - y0, (x1 - x0) / aspect))
     h = max(y1 - y0 + 2 * margin, (x1 - x0 + 2 * margin) / aspect, 9e5)      # at least 900 km tall
@@ -449,10 +497,12 @@ def _spc_grid(outlook, hazard) -> np.ndarray:
     return prob
 
 
-# Smoothing for both practically perfect fields. 120 km is usual for day-long outlooks. These
-# maps cover 6-12 hours, where maps made from half of the reports predicted the other half best
-# at 40-80 km for probability and, for wind and hail, about 80-100 km for intensity.
-PP_SIGMA_KM = 80.0
+# Smoothing for the practically perfect maps. A smaller radius gives taller, narrower peaks.
+# Probability uses 120 km, the usual value in SPC-style verification: one report peaks at
+# about 6% (12% at 80 km, 20% at 60 km). Smaller radii match the reports better overall but
+# run high for small events. CIG uses 80 km, at or near the best fit for wind and hail.
+PP_SIGMA_KM = 120.0
+PP_CIG_SIGMA_KM = 80.0
 
 
 PP_CIG_PRIOR = 5.0                  # pseudo-reports of the ordinary (<CIG1) mix
@@ -460,8 +510,8 @@ PP_CIG_PRIOR = 5.0                  # pseudo-reports of the ordinary (<CIG1) mix
 
 def practically_perfect_cig(hazard: str, obs: pd.DataFrame) -> np.ndarray:
     """CIG level (0-3) a forecaster who knew the reports could have drawn. Not a standard
-    product. At each cell the reports' intensities are averaged with the same
-    Gaussian (a report at the cell counts 1, one ``PP_SIGMA_KM`` away 0.61), together with
+    product. At each cell the reports' intensities are averaged with a
+    Gaussian (a report at the cell counts 1, one ``PP_CIG_SIGMA_KM`` away 0.61), together with
     ``PP_CIG_PRIOR`` reports of the ordinary mix so that a single strong report does not
     set the level, and the resulting mix goes through the CIG rule the forecasts use."""
     from ..config import CIG_REFERENCE
@@ -485,7 +535,7 @@ def practically_perfect_cig(hazard: str, obs: pd.DataFrame) -> np.ndarray:
         length2 = (c - a) ** 2 + (d - b) ** 2
         t = np.clip(((gx - a) * (c - a) + (gy - b) * (d - b)) / length2, 0, 1) if length2 else 0.0
         r2 = (gx - a - t * (c - a)) ** 2 + (gy - b - t * (d - b)) ** 2
-        mix[k] += np.exp(-r2 / (2 * (PP_SIGMA_KM * 1000) ** 2))
+        mix[k] += np.exp(-r2 / (2 * (PP_CIG_SIGMA_KM * 1000) ** 2))
     return cig.derive_cig_category(hazard, mix / mix.sum(axis=0))
 
 
@@ -551,7 +601,8 @@ def plot_case(case: str, hazard: str, versions=None):
     # with no reports, frame FIGS's risk areas, or SPC's if FIGS has none
     framed = ours if _risk_area(ours, hazard).any() else list(fields.values())
     box, outside = _map_box(proj, framed, hazard, obs, aspect=1.45,
-                            west_of=spec_of(case).get("frame_west_of", {}).get(hazard))
+                            west_of=spec_of(case).get("frame_west_of", {}).get(hazard),
+                            east_of=spec_of(case).get("frame_east_of", {}).get(hazard))
     cols = 2 if len(versions) in (2, 4) else min(3, len(versions))
     rows = -(-len(versions) // cols)
     fig, axs = plt.subplots(rows, cols, figsize=(6.5 * cols, 5.2 * rows + (.8 if rows == 1 else 0)), dpi=200,

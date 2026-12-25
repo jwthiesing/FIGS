@@ -194,6 +194,8 @@ Details are in the [changelog](CHANGELOG.md), along with the known problems of o
 - **Quiet hours run high.** On held-out hours with few reports, probabilities total 1.6 to 1.9
   times what was observed.
 - **Tornado probabilities run about 19% high** on busy hours, and wind about 14% low.
+- **Tornado and hail run high near borders and coasts:** about 2.0 and 1.4 times observed within
+  100 km of the US edge.
 - **Tornado CIG is uncertain.** CIG1 and CIG3 areas may be a level too high, but there are too few
   rated tornadoes to be sure.
 
@@ -201,6 +203,7 @@ Details are in the [changelog](CHANGELOG.md), along with the known problems of o
 
 The code can calculate 6,560 features from 440 fields, and v3 and v4.0 use all of them. v4.1
 uses 600 for the probability models, and 150 of those for conditional intensity and PIB.
+They are all [listed below](#features-in-v41).
 
 Most fields are also averaged over 25, 50 and 100 miles, with gradients forward of, left of and
 straddling a storm motion, so the models see the surroundings and not only a point value.
@@ -244,6 +247,291 @@ interpolated.
 `build-data --temporal` can add copies from the hour before and after (about 3x the size). No
 released version uses it.
 
+<!-- v4.1 features: start -->
+### Features in v4.1
+
+All 600 features the probability models use. The 150 also used for conditional intensity (CIG)
+and PIB are in **bold**. The same names are in `Data/models/feature_cols.json`.
+
+| Group | Probability | CIG and PIB |
+|---|---:|---:|
+| Storm-relative, Bunkers right | 61 | 7 |
+| Storm-relative, Bunkers left | 67 | 12 |
+| Storm-relative, 0-6 km mean wind | 51 | 11 |
+| CAPE, CIN, DCAPE and PWAT | 93 | 19 |
+| Lapse rates | 44 | 13 |
+| Temperature and dewpoint aloft | 69 | 17 |
+| Divergence and vorticity aloft | 32 | 11 |
+| Surface boundaries | 37 | 8 |
+| Ensemble probability | 44 | 28 |
+| Terrain | 59 | 6 |
+| Other single values | 43 | 18 |
+| **Total** | **600** | **150** |
+
+**How to read the lists.** Each row is one field, by its name in the code.
+
+- **Point:** the value at the grid cell. **Averages:** its mean within 25, 50 or 100 miles.
+- **Gradients:** change in that average along a storm motion: Bunkers right (RM), Bunkers left (LM)
+  or the 0-6 km mean wind (MW). F is forward of the motion, L is left of it, S straddles it.
+- Example: `dcape` with "100 mi LM: F" is `dcape_mean100_bunkers_lm_forward`.
+- **Storm-relative:** `u` and `v` are the storm-relative wind along and left of the motion, at that
+  height in meters. `srw_spd` is storm-relative wind speed, `swv` streamwise vorticity and `swfrac`
+  the streamwise fraction.
+- **CAPE and CIN:** `0_90` and `0_180` are the partial values over that depth in mb. Names starting
+  with `hrrr_` are HRRR's own values; FIGS calculates the rest.
+- **Ensemble:** `prob_uh25_ge75` is the share of members with 2-5 km updraft helicity of 75 or more.
+- **Surface boundaries and terrain:** `gradx` and `grady` are the east and north gradients, `gradmag`
+  the magnitude, and `_std` how rough the terrain is nearby.
+- **Other:** `tmp_d` and `tdspread_d` are temperature and dewpoint depression that many mb above
+  the ground, `hgt` is pressure-level height, `motion` the storm motion itself, and `_rot` the 10 m
+  wind along that motion.
+
+<details>
+<summary>Storm-relative, Bunkers right: 61 features, 7 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `bunkers_rm_0_500m_srh` |  | 100 |  |
+| `bunkers_rm_0_500m_srw_spd` |  | 100 |  |
+| `bunkers_rm_0_500m_swfrac` |  | 100 |  |
+| `bunkers_rm_0_500m_swv` |  |  | 100 mi RM: L |
+| `bunkers_rm_1_3km_srh` |  | 100 | 100 mi RM: F L S |
+| `bunkers_rm_1_3km_srw_spd` |  | 100 | 100 mi RM: S |
+| `bunkers_rm_1_3km_swfrac` |  | 50, **100** | 100 mi RM: F L S |
+| `bunkers_rm_1_3km_swv` |  | 100 |  |
+| `bunkers_rm_3_6km_srw_spd` |  | 50, **100** | 100 mi RM: L |
+| `bunkers_rm_3_6km_swfrac` |  | 100 | 100 mi RM: F L |
+| `bunkers_rm_3_6km_swv` |  |  | 100 mi RM: L |
+| `bunkers_rm_500_1000m_srw_spd` |  | 100 | 100 mi RM: F |
+| `bunkers_rm_500_1000m_swfrac` |  | 100 | 100 mi RM: F L |
+| `bunkers_rm_500_1000m_swv` |  |  | 100 mi RM: F S |
+| `bunkers_rm_u0` |  | 100 |  |
+| `bunkers_rm_u250` |  | 100 |  |
+| `bunkers_rm_u1500` |  | 100 |  |
+| `bunkers_rm_u2000` |  | 50, 100 |  |
+| `bunkers_rm_u3000` |  | 50, **100** | 100 mi RM: F L |
+| `bunkers_rm_u4000` |  | 50, **100** |  |
+| `bunkers_rm_u5000` |  | **50**, **100** | 100 mi RM: L |
+| `bunkers_rm_u6000` |  | 50, **100** | 100 mi RM: F L |
+| `bunkers_rm_v0` |  | 100 |  |
+| `bunkers_rm_v250` |  | 100 |  |
+| `bunkers_rm_v1500` |  | 100 |  |
+| `bunkers_rm_v2000` |  | 50, 100 | 100 mi RM: F L S |
+| `bunkers_rm_v3000` |  | 100 | 100 mi RM: F |
+| `bunkers_rm_v4000` |  | 100 | 100 mi RM: F |
+| `bunkers_rm_v6000` |  | 100 |  |
+
+</details>
+
+<details>
+<summary>Storm-relative, Bunkers left: 67 features, 12 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `bunkers_lm_0_500m_srw_spd` |  | **50**, **100** |  |
+| `bunkers_lm_0_500m_swfrac` |  | 100 | 100 mi LM: F |
+| `bunkers_lm_1_3km_srh` |  | 100 | 100 mi LM: F |
+| `bunkers_lm_1_3km_swfrac` |  | 50, **100** | 100 mi LM: F L |
+| `bunkers_lm_1_3km_swv` |  | 100 | 100 mi LM: F L |
+| `bunkers_lm_3_6km_srh` |  | 100 | 100 mi LM: F L |
+| `bunkers_lm_3_6km_srw_spd` |  | 100 | 100 mi LM: F |
+| `bunkers_lm_3_6km_swfrac` |  | **100** | 100 mi LM: F L |
+| `bunkers_lm_3_6km_swv` |  | 100 | 100 mi LM: F L |
+| `bunkers_lm_500_1000m_srh` |  |  | 100 mi LM: L |
+| `bunkers_lm_500_1000m_srw_spd` |  | **50**, **100** |  |
+| `bunkers_lm_500_1000m_swfrac` |  | **100** | 100 mi LM: F L S |
+| `bunkers_lm_u0` |  | 25, **50**, **100** | 100 mi LM: F L |
+| `bunkers_lm_u250` |  | 100 |  |
+| `bunkers_lm_u500` |  | 100 |  |
+| `bunkers_lm_u750` |  | 100 |  |
+| `bunkers_lm_u1000` |  | 100 |  |
+| `bunkers_lm_u1500` |  | 100 |  |
+| `bunkers_lm_u2000` |  | **100** | 100 mi LM: F L |
+| `bunkers_lm_u3000` |  | 100 | 100 mi LM: L |
+| `bunkers_lm_u4000` |  |  | 100 mi LM: L |
+| `bunkers_lm_u6000` |  |  | 100 mi LM: L |
+| `bunkers_lm_v0` |  | 100 | 100 mi LM: L |
+| `bunkers_lm_v750` |  |  | 100 mi LM: L |
+| `bunkers_lm_v1500` |  | 100 |  |
+| `bunkers_lm_v2000` |  | 100 |  |
+| `bunkers_lm_v3000` |  | 100 | 100 mi LM: F L |
+| `bunkers_lm_v4000` |  | 50, 100 | 100 mi LM: F L |
+| `bunkers_lm_v5000` |  | 50, **100** | 100 mi LM: F |
+| `bunkers_lm_v6000` |  | 50, **100** | 100 mi LM: F L |
+
+</details>
+
+<details>
+<summary>Storm-relative, 0-6 km mean wind: 51 features, 11 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `mean_0_6km_0_500m_srw_spd` |  | **50**, **100** |  |
+| `mean_0_6km_1_3km_srh` |  | **100** | 100 mi MW: L S |
+| `mean_0_6km_1_3km_srw_spd` |  | 50, **100** | 100 mi MW: F L |
+| `mean_0_6km_1_3km_swfrac` |  | 100 | 100 mi MW: F L |
+| `mean_0_6km_1_3km_swv` |  | **100** | 100 mi MW: F |
+| `mean_0_6km_3_6km_srh` |  | 100 | 100 mi MW: F L |
+| `mean_0_6km_3_6km_srw_spd` |  | **100** |  |
+| `mean_0_6km_3_6km_swfrac` |  | 100 | 100 mi MW: F L S |
+| `mean_0_6km_3_6km_swv` |  | 100 | 100 mi MW: F L |
+| `mean_0_6km_500_1000m_srh` |  |  | 100 mi MW: F |
+| `mean_0_6km_500_1000m_srw_spd` |  | 50, **100** |  |
+| `mean_0_6km_500_1000m_swfrac` |  |  | 100 mi MW: L |
+| `mean_0_6km_500_1000m_swv` |  |  | 100 mi MW: L |
+| `mean_0_6km_u0` |  | **100** | 100 mi MW: F L |
+| `mean_0_6km_u2000` |  | 100 | 100 mi MW: L |
+| `mean_0_6km_u3000` |  | 50, 100 | 100 mi MW: F **L** |
+| `mean_0_6km_u4000` |  |  | 100 mi MW: F S |
+| `mean_0_6km_u6000` |  |  | 100 mi MW: L |
+| `mean_0_6km_v0` |  |  | 100 mi MW: L |
+| `mean_0_6km_v2000` |  | **50**, **100** | 100 mi MW: L |
+| `mean_0_6km_v3000` |  | 100 | 100 mi MW: F L |
+| `mean_0_6km_v6000` |  | 50, 100 |  |
+
+</details>
+
+<details>
+<summary>CAPE, CIN, DCAPE and PWAT: 93 features, 19 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `dcape` |  | 25, **50**, **100** | 100 mi RM: L, LM: F L, MW: **L** S |
+| `hrrr_mlcape90` | **yes** |  |  |
+| `hrrr_mlcape180` | **yes** |  |  |
+| `hrrr_sbcape` | yes |  |  |
+| `mlcape` | yes | **25**, **50**, **100** | 50 mi LM: L, MW: L; 100 mi RM: F L, LM: F **L**, MW: F L |
+| `mlcape_0_90` |  | 50, **100** | 100 mi LM: F |
+| `mlcape_0_180` |  | 25, 50, **100** | 100 mi LM: F, MW: F |
+| `mlcin` |  |  | 100 mi LM: F L, MW: F |
+| `mlcin_0_90` |  | **100** | 100 mi RM: L, LM: F, MW: F L |
+| `mlcin_0_180` |  | 25, **50**, **100** | 100 mi RM: L, MW: F L |
+| `pwat` |  | 25, 50, 100 | 100 mi RM: L, LM: F |
+| `sbcape` | yes | **25**, **50**, **100** | 100 mi RM: L, LM: L, MW: L |
+| `sbcape_0_90` |  | 100 | 100 mi RM: F L S, LM: F L, MW: F L S |
+| `sbcape_0_180` |  | 50, **100** | 100 mi RM: F L, LM: F S, MW: F L |
+| `sbcin` |  | **100** | 100 mi RM: L, LM: F L S, MW: F L S |
+| `sbcin_0_90` |  | 100 | 100 mi RM: F L, LM: L, MW: F L S |
+| `sbcin_0_180` |  | 50, 100 | 100 mi LM: F L |
+
+</details>
+
+<details>
+<summary>Lapse rates: 44 features, 13 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `lapse_0_500m` |  | 50, 100 | 100 mi RM: F, LM: L |
+| `lapse_1_3km` | **yes** | **25**, **50**, **100** | 50 mi MW: F; 100 mi RM: F S, LM: **F** L S, MW: **F** |
+| `lapse_3_6km` | **yes** | **25**, **50**, **100** | 50 mi MW: F; 100 mi RM: F L, LM: F L S, MW: F L |
+| `lapse_6_9km` |  | 25, **50**, **100** | 100 mi RM: F L S, LM: F L, MW: F L S |
+| `lapse_500_1000m` |  | 50, **100** | 100 mi RM: L, LM: F L, MW: F |
+
+</details>
+
+<details>
+<summary>Temperature and dewpoint aloft: 69 features, 17 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `dpt_250mb` |  | 50, **100** | 100 mi RM: F L S, LM: F L, MW: F L S |
+| `dpt_500mb` |  | **50**, **100** | 100 mi RM: F L S, LM: F L, MW: F L |
+| `dpt_850mb` |  | 50, 100 | 50 mi RM: F; 100 mi RM: F L, LM: L, MW: F L |
+| `dpt_925mb` |  | 25, **50**, 100 | 50 mi MW: F; 100 mi LM: F, MW: F |
+| `tmp_250mb` | yes | 25, **50**, **100** | 100 mi RM: **F** L S, LM: F L, MW: F L S |
+| `tmp_500mb` | yes | **25**, **50**, **100** | 100 mi RM: F L, LM: F, MW: F L |
+| `tmp_850mb` | **yes** | 25, **50**, **100** | 100 mi RM: F L, LM: F, MW: **F** |
+| `tmp_925mb` | yes | **25**, **50**, **100** | 100 mi RM: L, LM: L, MW: F |
+
+</details>
+
+<details>
+<summary>Divergence and vorticity aloft: 32 features, 11 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `diffdiv_250_850` |  | **50**, **100** |  |
+| `mb250_absvort` |  | **100** | 100 mi RM: L, LM: F L, MW: F L |
+| `mb250_conv` |  | **100** | 100 mi LM: L |
+| `mb250_div` |  | 50, 100 |  |
+| `mb500_absvort` |  | 100 | 100 mi RM: L, LM: F L, MW: F L |
+| `mb500_conv` |  | **100** |  |
+| `mb500_div` |  | 100 |  |
+| `mb850_absvort` |  | 100 | 100 mi LM: L, MW: F |
+| `mb850_conv` |  | **100** |  |
+| `mb850_div` |  | 100 |  |
+| `mb925_absvort` |  | 50, **100** |  |
+| `mb925_conv` |  | **50**, **100** | 100 mi MW: F |
+| `mb925_div` |  | **50**, **100** |  |
+
+</details>
+
+<details>
+<summary>Surface boundaries: 37 features, 8 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `bnd_conv10` |  | **50**, **100** |  |
+| `bnd_def10` |  | 25, **50**, **100** | 100 mi RM: F, LM: L, MW: L |
+| `bnd_t2m_gradmag` |  | 50, **100** | 100 mi RM: F, LM: F L, MW: F |
+| `bnd_t2m_gradx` |  | 100 | 100 mi LM: L, MW: F |
+| `bnd_t2m_grady` |  | 100 |  |
+| `bnd_td2m_gradmag` |  | 50, **100** | 100 mi LM: F L, MW: F L |
+| `bnd_td2m_gradx` |  | 100 | 100 mi RM: L, LM: **F**, MW: **F** |
+| `bnd_td2m_grady` |  | 100 | 100 mi LM: F L, MW: F |
+| `bnd_u10_grady` |  | 100 |  |
+| `bnd_v10_gradx` |  |  | 100 mi MW: L |
+| `bnd_v10_grady` |  | 100 |  |
+| `bnd_vort10` |  | 50, 100 |  |
+
+</details>
+
+<details>
+<summary>Ensemble probability: 44 features, 28 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `prob_refc_ge10` |  | 50, **100** | 50 mi MW: F |
+| `prob_refc_ge20` |  | **100** |  |
+| `prob_refc_ge30` |  | **50**, **100** |  |
+| `prob_refc_ge40` |  | **50**, **100** |  |
+| `prob_refc_ge50` |  | 25, **50**, **100** |  |
+| `prob_refd_ge30` |  | **50**, **100** |  |
+| `prob_refd_ge40` |  | **50**, **100** |  |
+| `prob_refd_ge50` |  | **50**, **100** |  |
+| `prob_uh03_ge25` |  | **50**, **100** | 100 mi RM: L, LM: **L**, MW: L |
+| `prob_uh03_ge75` |  | **100** |  |
+| `prob_uh25_ge25` |  | **25**, **50**, **100** | 50 mi RM: **F**, LM: F L, MW: **L**; 100 mi RM: L, LM: **F** L, MW: L |
+| `prob_uh25_ge75` |  | **25**, **50**, **100** | 100 mi RM: L, LM: F L, MW: F L |
+| `prob_uh25_ge150` |  | **100** | 100 mi RM: L |
+
+</details>
+
+<details>
+<summary>Terrain: 59 features, 6 for CIG and PIB</summary>
+
+| Field | Point | Averages (mi) | Gradients |
+|---|---|---|---|
+| `aspect_cos` |  | 50, **100** | 100 mi RM: F L S, LM: F L, MW: F L |
+| `aspect_sin` |  | 100 | 100 mi MW: L |
+| `elev` | yes | 25, **50**, **100** | 50 mi RM: F, LM: L, MW: F; 100 mi RM: F **L**, LM: F L S, MW: F L S |
+| `elev_gradx` |  | 100 | 100 mi LM: L, MW: F L |
+| `elev_grady` |  | **100** | 100 mi RM: F L, LM: F L, MW: F L |
+| `elev_std` |  | 100 | 100 mi RM: L, LM: F L S, MW: F L S |
+| `slope` |  | 100 | 100 mi RM: S, LM: F, MW: F L |
+| `slope_std` |  | 50, **100** | 100 mi RM: L S, LM: F L, MW: F L S |
+
+</details>
+
+<details>
+<summary>Other single values: 43 features, 18 for CIG and PIB</summary>
+
+Point values only: **`hgt_100mb`**, **`hgt_150mb`**, **`hgt_200mb`**, `hgt_250mb`, **`hgt_300mb`**, **`hgt_500mb`**, **`hgt_700mb`**, **`hgt_850mb`**, **`hgt_925mb`**, **`motion_bunkers_lm_spd`**, `motion_bunkers_lm_u`, `motion_bunkers_lm_v`, **`motion_bunkers_rm_v`**, **`motion_mean_0_6km_spd`**, `motion_mean_0_6km_u`, **`motion_mean_0_6km_v`**, `sfc_t2m`, `sfc_u_bunkers_lm_rot`, `sfc_u_bunkers_rm_rot`, **`sfc_u_mean_0_6km_rot`**, `sfc_wspd10`, **`solar_alt`**, **`solar_cos_zen`**, `solar_ghi`, **`solar_toa`**, `tdspread_d200`, **`tdspread_d250`**, `tdspread_d300`, `tdspread_d400`, `tmp_d25`, `tmp_d50`, `tmp_d75`, **`tmp_d100`**, `tmp_d125`, `tmp_d200`, `tmp_d250`, `tmp_d300`, `tmp_d350`, `tmp_d400`, `tmp_d450`, `tmp_d500`, `tmp_d600`, `tmp_d700`.
+
+</details>
+
+<!-- v4.1 features: end -->
+
 ## Data and training
 
 v4.1's dataset has 4,271 valid hours from December 2020 to December 2026, each at leads 6, 12
@@ -257,6 +545,17 @@ use US grid cells only.
 | Monday to Friday | training |
 | Saturday | calibration and model choices |
 | Sunday | held out for scoring |
+
+**Exact periods**
+
+| | v4.0 | v4.1 |
+|---|---|---|
+| **Training** (Monday to Friday) | 2020-12-07 21Z to 2026-12-22 20Z, 2,748 hours | 2020-12-07 21Z to 2026-12-22 20Z, 3,038 hours |
+| **Calibration** (Saturday) | 2020-12-19 15Z to 2026-08-29 22Z, 415 hours | same as v4.0 |
+| **Scoring, busy hours** (Sunday) | 2020-12-20 11Z to 2026-09-20 00Z, 364 hours | same as v4.0 |
+
+Times are valid hours in UTC. These are the first and last hours used; the hours in between are a
+selection, not every hour. Tornado scoring stops at the end of 2025.
 
 The data is not in git. The HRRR cache is about 1.3 TB and the current dataset about 540 GB. The code, trained models and notebooks are in git.
 

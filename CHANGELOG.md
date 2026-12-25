@@ -7,6 +7,7 @@ the git history on 2026-12-23.
 
 | Version | Released | Features | Hazard bags | Bug fixes | Changes | Summary |
 |---|---|---:|---:|---:|---:|---|
+| [v4.2](#v42-planned) | *planned* | - | - | - | - | Better wind CIG, steadier outbreak probabilities |
 | [v4.1](#v41-2026-12-24) | 2026-12-24 | 600 | 3 | 5 | 8 | Training fix, 600 features, much faster forecasts |
 | [v4.0](#v40-2026-12-24) | 2026-12-24 | 6,560 | 3 | 4 | 7 | Thunderstorm-only wind labels, data through 2026 |
 | [v3](#v3-2026-06-30) | 2026-06-30 | 6,560 | 6 | 2 | 3 | Peak Intensity Bins, terrain, solar |
@@ -35,6 +36,17 @@ Probability trees are per bag; CIG and PIB trees are per bin, and those models a
 bagged. Each tree is at most 6 splits deep with up to 48 leaves in every version.
 These are read from the models themselves. The v4.1 settings were chosen from tests on Saturdays.
 
+**Exact periods, v4.0 and v4.1**
+
+| | v4.0 | v4.1 |
+|---|---|---|
+| **Training** (Monday to Friday) | 2020-12-07 21Z to 2026-12-22 20Z, 2,748 hours | 2020-12-07 21Z to 2026-12-22 20Z, 3,038 hours |
+| **Calibration** (Saturday) | 2020-12-19 15Z to 2026-08-29 22Z, 415 hours | same as v4.0 |
+| **Scoring, busy hours** (Sunday) | 2020-12-20 11Z to 2026-09-20 00Z, 364 hours | same as v4.0 |
+
+Times are valid hours in UTC. These are the first and last hours used; the hours in between are a
+selection, not every hour. Tornado scoring stops at the end of 2025.
+
 FIGS-W, the wildfire sibling, is versioned separately: see [below](#figs-w).
 
 Numbering: retrained models get a new minor version (v4.0 to v4.1); fixes that do
@@ -43,6 +55,59 @@ not retrain anything get a patch version (v4.0.1).
 **Impact** lines compare each version with the one before it on the same held-out
 Sundays, using US grid cells and the current labels. "Clearly" means the 95% interval
 of the difference excludes zero.
+
+## v4.2 (planned)
+
+Nothing here has been started. Settings are chosen on Saturdays, then scored once on the
+held-out Sundays against v4.1.
+
+1. **Wind CIG.** It has no useful skill, puts nearly everything at CIG1, and in outbreaks missed 27
+   of 28 gusts of 74+ kt.
+   - **Leave out in-person estimates.** Train wind CIG and PIB without gusts estimated by people on the
+     scene, but keep estimates from NWS storm surveys. The weather inputs do not change; the raw
+     reports' measured/estimated flag and source have to be carried into the labels. Keep it only
+     if wind CIG skill clearly improves.
+   - **Then test damage survey (DAT) wind points, only where the time is proven.** A point needs an
+     independent, timed report of the same storm (a gust, wind damage or storm survey report) close
+     enough in space and time, and takes its time from that report. Points without one stay out.
+     Set the matching limits by checking them on reports whose times are known. Use the points
+     for CIG and PIB only, so the wind probabilities and their calibration are not affected.
+     Tested separately from the step above, to show which one helped.
+   - **Recheck features and trees** on the new labels. More trees made wind intensity worse in v4.1's
+     tests, which fits noisy labels.
+2. **Tornado probabilities from one outbreak to the next.** Over 20 mapped tornado cases v4.1's
+   total is about right (1.07 times observed), but five cases were under 0.7 and five over 1.9.
+   Three of the five low ones are among the most violent (2021-12-10, 2023-03-31, 2025-03-14). First
+   check whether that pattern holds on days picked by the forecast, not by what happened.
+3. **Tornado CIG near outbreaks.** v4.1 gave a 34% chance that the strongest tornado nearby is EF2+;
+   53% was observed.
+4. **Totals that run high:** quiet hours (1.6 to 1.9 times observed), and tornado and hail near
+   borders and coasts (2.0 and 1.4 times).
+
+**Not planned**
+- **Changing the CIG bins.** They match SPC's.
+- **Extra weight for rare high-end gusts.** Any weight would be arbitrary, and it would distort the
+  calibration.
+- **Station density as an input.** Any measure of it may not match the stations actually operating,
+  and could add local biases that would be hard to recognize.
+
+**Estimated gusts.** 30,680 severe thunderstorm gusts (50+ kt), December 2020 to December 2026:
+
+| Source | Reports | 65+ kt | 83+ kt | At exactly 60, 70, 80, 90 or 100 mph |
+|---|---:|---:|---:|---:|
+| Measured by a station | 20,234 | 1,777 | 95 | 14% |
+| Measured, reported by a person | 5,235 | 616 | 27 | 23% |
+| Estimated by a person | 4,564 | 425 | 13 | 80% |
+| Estimated in a storm survey | 144 | 132 | 37 | 66% |
+| Estimated, station listed as source | 478 | 45 | 3 | 17% |
+
+- **In-person estimates are noisy more than shifted.** Against the nearest station gust within 25
+  miles and 30 minutes they average 2.3 kt higher, but stations compared with each other the same
+  way average 1.9 kt. When a person estimated 65+ kt, a station nearby also had 65+ kt 34% of the
+  time; for a station's own 65+ kt gust, 49%. This cannot rule out overestimates where no station
+  was close.
+- **Storm surveys cover the worst damage.** They average about 19 kt above the strongest station
+  nearby and are 21% of all 83+ kt gusts.
 
 ## v4.1 (2026-12-24)
 
@@ -74,7 +139,46 @@ interval of v4.1 minus v4.0 excludes zero:
 
 - **Quiet hours still run high.** On the added hours, forecast/observed is 1.60 for tornado, 1.60
   for wind and 1.85 for hail (v4.0: 1.49, 1.61 and 1.98).
-- **CIG hatching covers more area than v3's, and it verifies.** Over the ten map cases, CIG1 or
+- **Tornado outbreaks, v3 vs v4.1.** 19 outbreaks (5 or more EF2+ tornadoes from 12Z to 12Z),
+  167 dataset hours on UTC Saturdays and Sundays, 2021-2025. Neither version trained on them, but
+  Saturdays were used to calibrate both and to choose v4.1's size. v3 is as released. Picking
+  days by what happened makes any forecast look low. Bold: 95% range of the change excludes zero.
+
+  | | AUPRC | Brier skill | Forecast/observed |
+  |---|---|---|---|
+  | Tornado | 0.175 to 0.193 | 0.058 to **0.120** | 1.30 to **0.87** |
+  | Wind | 0.060 to **0.171** | -0.009 to **0.099** | 2.01 to **1.01** |
+  | Hail | 0.118 to **0.153** | 0.074 to **0.090** | 0.97 to 1.09 |
+
+  - **Most of the tornado Brier gain is calibration.** Against v3 recalibrated (0.102, 0.98), it is
+    just within noise. v4.1's tornado percentages verified closely up to 35-45%; v3's 30-45%
+    verified 20%. The 10 Sunday outbreaks alone give 1.48 to 1.01.
+  - **v4.1's peaks are lower.** Average tornado probability at EF2+ cells went from 20% to 13%.
+  - **Mapped cases, all mapped hours:** over 20 tornado cases forecast/observed went from 1.58 to
+    1.07. v4.1 was lowest on 2025-06-20 (0.39), 2022-03-05 (0.54), 2021-12-10 (0.57), 2025-03-14
+    (0.62) and 2023-03-31 (0.64), and highest on 2025-05-16 (2.52) and 2025-04-05 (2.36). These
+    include quieter hours that the table above leaves out, which raises the totals.
+  - **Tornado CIG improved.** Ranked probability skill went from -0.32 to -0.06 and hail from -0.06
+    to 0.07, both clear; wind did not change. EF2+ share of tornadoes in CIG1 / 2 / 3 areas:
+    v3 30 / 35 / 37%, v4.1 19 / 26 / 42% (expected 20 / 30 / 41%). 37 of 51 EF3+ tornadoes in the
+    v4.1 risk area were in CIG3; for v3, 9 of 50.
+  - **v4.1 uses tornado CIG3 far more.** Over the 10 weekend cases and 13 added outbreaks on the case
+    maps, its CIG3 area is 3.5 times v3's: 42% of the 2%+ tornado area, up from 11%. It holds 154 of
+    199 EF2+ tornadoes (v3: 66), and 38% of the tornadoes in it were EF2+ (v3: 44%, expected 41%).
+    These days were mostly picked for strong tornadoes, which flatters a higher CIG.
+    On the six smaller days CIG3 stayed small in both: at most 8% of the area for v3 and 13% for v4.1,
+    whose largest was 2026-12-22, a day with an EF3.
+  - **It is still too weak near the tornadoes.** Predicted chance that the strongest tornado within
+    25 miles is EF2+: v3 16%, v4.1 34%, observed 53%.
+  - **Wind CIG lost its higher levels.** v3 put 13 of 26 gusts of 74+ kt in CIG2; v4.1 put 27 of 28 in
+    CIG1.
+- **Near the US edge** (cells within 100 km of a border or coast, busy hours), US-only training
+  raised tornado probabilities by 41%, against 9% in the interior, so the false "no events"
+  outside the US had been holding them down. AUPRC there rose from 0.058 to 0.100 for tornado
+  and 0.113 to 0.181 for wind (not tested for significance). But totals there now run high:
+  forecast/observed is 1.99 for tornado (v4.0: 1.41) and 1.44 for hail (1.31); wind is 1.00
+  (0.93). Part of that may be missing reports offshore and across the border.
+- **CIG hatching covers more area than v3's, and it verifies.** Over ten of the map cases, CIG1 or
   higher covers 97% of the wind risk area (v3: 51%), 96% for tornado (v3: 76%) and 71% for hail
   (v3: 32%). Share of reports inside each forecast level that were significant (EF2+, 65+ kt,
   2+ in), on busy Sunday hours, against the share that level stands for:
@@ -348,28 +452,43 @@ Everything below is done unless it says otherwise.
   - **25- and 50-mile smoothing, and all gradients** (5,310 features): not tested. They were
     considered only for v4.1 light. Dropping every gradient would be a drastic step that
     could significantly hurt skill.
-- **Case map notebook.** Four original cases show SPC, v1.1, v3 and v4.1. Six more weekend
-  events that v3 had already forecast show practically perfect verification, SPC, v3 and v4.1.
-  Every case map is now framed on the storm
+- **Case map notebook.** Four original cases show SPC, v1.1, v3 and v4.1. A second
+  set shows practically perfect verification, SPC, v3 and v4.1 for those four, six more
+  weekend events that v3 had already forecast, and 13 more tornado outbreaks from 2021 to 2025. Of
+  the 19 outbreaks scored above, only 2023-05-12 is not mapped: just its last hours fall outside the
+  training data. Last are six smaller tornado days since v3's release (2026-09-30 to 2026-12-22),
+  mostly weekdays. None of their mapped hours are in the dataset; v4.1 trained on one earlier hour of
+  the day for four of them. Every case map is now framed on the storm
   reports plus a margin, ignoring stray ones, and maps with no reports and no risk areas are
   skipped. Observed tracks use Wikipedia's rating colors, with EF5 separate from EF4.
   Tornadoes newer than the SPC database now get their track and EF rating from NWS damage surveys (DAT). On two 2025 outbreaks with final SPC ratings, 57 of
   58 matched tornadoes had the same rating.
-  - **Practically perfect** is the reports in the period, within 25 miles, smoothed with an
-    80 km Gaussian. Its CIG levels come from the smoothed report intensities, which is our own
+  - **Practically perfect** is the reports in the period, within 25 miles, smoothed with a
+    120 km Gaussian. Its CIG levels come from report intensities smoothed over 80 km, which is our own
     method and not a standard product.
   - Headers give each version's features, trees and dates in use.
   - **Fixed:** the maps drew reports below severe limits (50 kt, 1 inch) as severe, including
     in the notebook committed on 2026-12-24. Training labels and scores were never affected.
-- **Practically perfect radius: 80 km for both probability and CIG.** 120 km is usual for
-  day-long outlooks. For 6- and 12-hour periods in 2021-2025, maps built from half of the
-  reports (alternate hours) predicted the other half best at 40-60 km for tornado and hail
-  probability, 60-80 km for wind probability, and mostly 80-100 km for wind and hail intensity.
-  Tornado intensity prefers a wider radius but barely has skill at any.
+- **Practically perfect radius: 120 km for probability, 80 km for CIG.** 120 km is the usual value
+  for SPC-style verification. It was chosen over radii that match the reports better because
+  those are too aggressive for small events: one report peaks at about 6% with 120 km, 12% with
+  80 km and 20% with 60 km, and three close together at 13-14%, 25-27% and 39%.
+  - **Test:** maps built from alternate hours of reports had to predict the other hours (6- and
+    12-hour periods, 2021-2025). Raw percentages had the best Brier skill at 60 km for tornado,
+    60-80 km for wind and 40 km for hail. 12-hour skill x100 at 60 / 80 / 120 km: tornado
+    21.0 / 19.7 / 15.8, wind 13.9 / 14.2 / 12.4, hail 23.2 / 20.7 / 16.3.
+  - **At 120 km,** forecasts of 5-10% verified about 6% of the time (80 km: 3-4%), but forecasts of
+    35-45% verified about 55%, so it runs low in the biggest events.
+  - **CIG:** 80-100 km did best for wind and hail. Tornado CIG has no real skill at any radius.
+  - **Against v4.1:** hour by hour on busy held-out Sundays, the radius whose spread of percentages
+    looks most like v4.1's is about 150 km for tornado and wind and 120 km for hail.
 - **"Hours with 20 or more severe reports" is loose wording.** The hours were picked by counting
   reports under older, broader rules, and the count never checked size. Of the 364 such Sunday
   hours, 126 have 20 or more severe reports by today's definition and 110 have fewer than 5.
   Labels in those hours are correct, and every version is scored on the same ones.
+- **Training period:** 2020-12-07 21Z to 2026-12-22 20Z (valid times), the same as v4.0, with 3,038
+  hours instead of 2,748. Calibration uses the same 415 hours as v4.0, 2020-12-19 15Z to
+  2026-08-29 22Z.
 - **Training finished 2026-12-24, in 35 minutes.** All 27 probability models are healthy: AUC
   0.977 to 0.990 on Saturdays, with no sign of v4.0's fault.
 - **Calibration leaves out the added hours** (quiet and weak-tornado ones), as in v4.0. Overall
@@ -430,7 +549,8 @@ On hours with 20 or more severe reports:
 - Wind labels accept only thunderstorm wind gust reports (`TSTM WND GST`) at or
   above 50 kt. Non-thunderstorm gusts, damage-only reports and NWS DAT wind
   points no longer count.
-- Training period extended from December 2023 to December 2026.
+- Training period extended from December 2023 to December 2026: 2020-12-07 21Z to
+  2026-12-22 20Z (valid times), 2,748 hours. Calibration hours run from 2020-12-19 15Z to 2026-08-29 22Z.
 - SPC tornado database updated from the 1950-2023 release to 1950-2025. 2026
   tornadoes use storm reports and DAT tracks until SPC publishes that year.
 - Dataset files use zstd compression.
